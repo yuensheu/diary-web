@@ -58,12 +58,9 @@ function base64ToUtf8(b64) {
 }
 
 function entryToMarkdown(entry) {
-  const safeTitle = (entry.title || "").replace(/\r?\n/g, " ");
   return [
     "---",
     `date: ${entry.date}`,
-    `title: ${safeTitle}`,
-    `mood: ${entry.mood || ""}`,
     `updatedAt: ${entry.updatedAt || new Date().toISOString()}`,
     "---",
     "",
@@ -76,8 +73,6 @@ function markdownToEntry(dateStr, rawText, sha = null) {
   if (!match) {
     return {
       date: dateStr,
-      title: "",
-      mood: "",
       content: rawText.trim(),
       updatedAt: "",
       sha,
@@ -93,12 +88,11 @@ function markdownToEntry(dateStr, rawText, sha = null) {
       meta[k] = v;
     }
   });
+  const body = match[2].replace(/^\r?\n/, "");
   return {
     date: meta.date || dateStr,
-    title: meta.title || "",
-    mood: meta.mood || "",
     updatedAt: meta.updatedAt || "",
-    content: match[2].replace(/^\r?\n/, ""),
+    content: body || meta.title || "",
     sha,
   };
 }
@@ -259,7 +253,8 @@ const els = {
   viewStats: document.getElementById("viewStats"),
   prevMonthBtn: document.getElementById("prevMonthBtn"),
   nextMonthBtn: document.getElementById("nextMonthBtn"),
-  calendarMonthLabel: document.getElementById("calendarMonthLabel"),
+  calendarYearSelect: document.getElementById("calendarYearSelect"),
+  calendarMonthSelect: document.getElementById("calendarMonthSelect"),
   calendarGrid: document.getElementById("calendarGrid"),
   todayBtn: document.getElementById("todayBtn"),
   monthEntryCount: document.getElementById("monthEntryCount"),
@@ -269,8 +264,6 @@ const els = {
   saveStatus: document.getElementById("saveStatus"),
   deleteEntryBtn: document.getElementById("deleteEntryBtn"),
   saveEntryBtn: document.getElementById("saveEntryBtn"),
-  entryTitle: document.getElementById("entryTitle"),
-  moodChips: document.querySelectorAll(".mood-chip"),
   entryContent: document.getElementById("entryContent"),
   wordCount: document.getElementById("wordCount"),
   updatedAtText: document.getElementById("updatedAtText"),
@@ -317,24 +310,18 @@ function createSampleEntries() {
   return {
     [d3]: {
       date: d3,
-      title: "週末去吃拉麵",
-      mood: "開心",
       content:
         "中午和老婆去巷口新開的拉麵店，湯頭很濃郁。晚上散步回家的路上聊了很多明年想做的事，覺得很放鬆。",
       updatedAt: new Date(Date.now() - 86400000 * 3).toISOString(),
     },
     [d1]: {
       date: d1,
-      title: "為了小事有點意見不合",
-      mood: "煩躁",
       content:
         "下班有點累，晚上因為家事分工的小事跟老婆小吵了一下，但冷靜十幾分鐘後有把話講開。提醒自己累的時候語氣要放慢一點。",
       updatedAt: new Date(Date.now() - 86400000).toISOString(),
     },
     [today]: {
       date: today,
-      title: "開始測試我的個人日記系統",
-      mood: "平靜",
       content:
         "今天在 Chrome 打開自己的 MyDiary 原型！可以點左邊日曆補寫前幾天的日記，之後也準備接上自己的 GitHub 私人倉庫。",
       updatedAt: new Date().toISOString(),
@@ -387,10 +374,54 @@ function updateStorageBadge() {
 }
 
 // ---------- 畫面渲染 ----------
+function renderCalendarSelectors() {
+  const currentYear = new Date().getFullYear();
+  const entryDates = Object.keys(state.entries);
+
+  const yearCounts = {};
+  const monthCounts = Array(12).fill(0);
+  let minYear = Math.min(2020, currentYear, state.calendarYear);
+  let maxYear = Math.max(currentYear + 2, state.calendarYear);
+
+  entryDates.forEach((d) => {
+    const y = Number(d.slice(0, 4));
+    const m = Number(d.slice(5, 7)) - 1;
+    if (!Number.isNaN(y)) {
+      yearCounts[y] = (yearCounts[y] || 0) + 1;
+      if (y < minYear) minYear = y;
+      if (y > maxYear) maxYear = y;
+      if (y === state.calendarYear && m >= 0 && m < 12) {
+        monthCounts[m]++;
+      }
+    }
+  });
+
+  // 年份由新到舊排列，方便快速往回跳（例如從 2036 直接切回 2026）
+  const yearOptions = [];
+  for (let y = maxYear; y >= minYear; y--) {
+    const count = yearCounts[y] || 0;
+    const label = count > 0 ? `${y}年 (${count})` : `${y}年`;
+    yearOptions.push(
+      `<option value="${y}" ${y === state.calendarYear ? "selected" : ""}>${label}</option>`
+    );
+  }
+  els.calendarYearSelect.innerHTML = yearOptions.join("");
+
+  const monthOptions = [];
+  for (let m = 0; m < 12; m++) {
+    const count = monthCounts[m];
+    const label = count > 0 ? `${m + 1}月 (${count})` : `${m + 1}月`;
+    monthOptions.push(
+      `<option value="${m}" ${m === state.calendarMonth ? "selected" : ""}>${label}</option>`
+    );
+  }
+  els.calendarMonthSelect.innerHTML = monthOptions.join("");
+}
+
 function renderCalendar() {
   const year = state.calendarYear;
   const month = state.calendarMonth;
-  els.calendarMonthLabel.textContent = `${year}年 ${month + 1}月`;
+  renderCalendarSelectors();
 
   const firstDay = new Date(year, month, 1);
   const startWeekday = firstDay.getDay();
@@ -469,17 +500,20 @@ function renderRecentList() {
       btn.classList.add("active");
     }
 
-    const previewTitle =
-      entry.title || (entry.content || "").split(/\r?\n/)[0].slice(0, 22) || "（無標題）";
+    const firstLine = (entry.content || "")
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .find(Boolean);
+    const preview = firstLine ? firstLine.slice(0, 24) : "（空白內容）";
 
     btn.innerHTML = `
       <div class="recent-item-date">
         <span>${dateStr}</span>
-        <span>${entry.mood || ""}</span>
+        <span>${countChars(entry.content)} 字</span>
       </div>
       <div class="recent-item-title"></div>
     `;
-    btn.querySelector(".recent-item-title").textContent = previewTitle;
+    btn.querySelector(".recent-item-title").textContent = preview;
 
     btn.addEventListener("click", () => {
       switchView("write");
@@ -505,13 +539,7 @@ function renderEditor() {
   els.mobileDateTitle.textContent = `${m}/${d} (${weekday})`;
 
   const entry = state.entries[state.selectedDate];
-  els.entryTitle.value = entry ? entry.title || "" : "";
   els.entryContent.value = entry ? entry.content || "" : "";
-
-  const activeMood = entry ? entry.mood || "" : "";
-  els.moodChips.forEach((chip) => {
-    chip.classList.toggle("active", chip.dataset.mood === activeMood);
-  });
 
   els.deleteEntryBtn.classList.toggle("hidden", !entry);
   updateWordCount();
@@ -542,18 +570,11 @@ function selectDate(dateStr) {
   renderEditor();
 }
 
-function getSelectedMood() {
-  const active = document.querySelector(".mood-chip.active");
-  return active ? active.dataset.mood : "";
-}
-
 async function saveCurrentEntry() {
   clearTimeout(state.autoSaveTimer);
-  const title = els.entryTitle.value.trim();
   const content = els.entryContent.value;
-  const mood = getSelectedMood();
 
-  if (!title && !content.trim() && !mood) {
+  if (!content.trim()) {
     els.saveStatus.textContent = "尚無內容";
     state.dirty = false;
     return;
@@ -562,8 +583,6 @@ async function saveCurrentEntry() {
   const existing = state.entries[state.selectedDate];
   const entry = {
     date: state.selectedDate,
-    title,
-    mood,
     content,
     updatedAt: new Date().toISOString(),
     sha: existing ? existing.sha : null,
@@ -708,12 +727,7 @@ function renderSearchResults() {
   const matches = allDates.filter((d) => {
     if (!q) return true;
     const e = state.entries[d];
-    return (
-      d.includes(q) ||
-      (e.title || "").toLowerCase().includes(q) ||
-      (e.content || "").toLowerCase().includes(q) ||
-      (e.mood || "").toLowerCase().includes(q)
-    );
+    return d.includes(q) || (e.content || "").toLowerCase().includes(q);
   });
 
   els.searchCountText.textContent = q
@@ -738,12 +752,10 @@ function renderSearchResults() {
     btn.innerHTML = `
       <div class="search-item-head">
         <span>${d}</span>
-        <span>${e.mood || ""} · ${countChars(e.content)} 字</span>
+        <span>${countChars(e.content)} 字</span>
       </div>
-      <div class="search-item-title"></div>
       <div class="search-item-snippet"></div>
     `;
-    btn.querySelector(".search-item-title").textContent = e.title || "（無標題）";
     btn.querySelector(".search-item-snippet").textContent = e.content || "";
     btn.addEventListener("click", () => {
       switchView("write");
@@ -767,8 +779,7 @@ function exportYearMarkdown() {
   const combined = dates
     .map((d) => {
       const e = state.entries[d];
-      const heading = `## ${e.date}${e.title ? ` — ${e.title}` : ""}${e.mood ? ` [${e.mood}]` : ""}`;
-      return `${heading}\n\n${e.content || ""}`;
+      return `## ${e.date}\n\n${e.content || ""}`;
     })
     .join("\n\n---\n\n");
 
@@ -861,23 +872,23 @@ function bindEvents() {
     renderCalendar();
   });
 
+  els.calendarYearSelect.addEventListener("change", (e) => {
+    state.calendarYear = Number(e.target.value);
+    renderCalendar();
+  });
+
+  els.calendarMonthSelect.addEventListener("change", (e) => {
+    state.calendarMonth = Number(e.target.value);
+    renderCalendar();
+  });
+
   els.todayBtn.addEventListener("click", () => {
     switchView("write");
     selectDate(todayKey());
     closeMobileSidebar();
   });
 
-  els.entryTitle.addEventListener("input", scheduleAutoSave);
   els.entryContent.addEventListener("input", scheduleAutoSave);
-
-  els.moodChips.forEach((chip) => {
-    chip.addEventListener("click", () => {
-      const wasActive = chip.classList.contains("active");
-      els.moodChips.forEach((c) => c.classList.remove("active"));
-      if (!wasActive) chip.classList.add("active");
-      scheduleAutoSave();
-    });
-  });
 
   els.saveEntryBtn.addEventListener("click", saveCurrentEntry);
   els.deleteEntryBtn.addEventListener("click", deleteCurrentEntry);

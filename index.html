@@ -41,9 +41,12 @@
       <!-- 迷你月曆 -->
       <section class="calendar-card" aria-label="日曆">
         <div class="calendar-nav">
-          <button id="prevMonthBtn" class="icon-btn sm" aria-label="上個月">‹</button>
-          <span id="calendarMonthLabel" class="calendar-month">2026年 12月</span>
-          <button id="nextMonthBtn" class="icon-btn sm" aria-label="下個月">›</button>
+          <button id="prevMonthBtn" class="icon-btn sm" title="上個月" aria-label="上個月">‹</button>
+          <div class="calendar-selects">
+            <select id="calendarYearSelect" class="cal-select" aria-label="選擇年份"></select>
+            <select id="calendarMonthSelect" class="cal-select" aria-label="選擇月份"></select>
+          </div>
+          <button id="nextMonthBtn" class="icon-btn sm" title="下個月" aria-label="下個月">›</button>
         </div>
         <div class="calendar-weekdays">
           <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
@@ -85,23 +88,6 @@
               <button id="deleteEntryBtn" class="ghost-danger-btn hidden" title="刪除這篇日記">刪除</button>
               <button id="saveEntryBtn" class="primary-btn">儲存</button>
             </div>
-          </div>
-
-          <input
-            type="text"
-            id="entryTitle"
-            class="title-input"
-            placeholder="給這一天一個標題（選填）..."
-            autocomplete="off"
-          />
-
-          <div class="mood-bar" role="group" aria-label="今日心情">
-            <span class="mood-label">心情</span>
-            <button type="button" class="mood-chip" data-mood="開心">😊 開心</button>
-            <button type="button" class="mood-chip" data-mood="平靜">😌 平靜</button>
-            <button type="button" class="mood-chip" data-mood="疲累">😮‍💨 疲累</button>
-            <button type="button" class="mood-chip" data-mood="煩躁">😤 煩躁</button>
-            <button type="button" class="mood-chip" data-mood="低落">😢 低落</button>
           </div>
 
           <textarea
@@ -162,7 +148,7 @@
               type="search"
               id="searchInput"
               class="text-input"
-              placeholder="搜尋標題、內容或心情（例如：老婆、拉麵、加班）..."
+              placeholder="搜尋日記內容或日期（例如：老婆、拉麵、2026-12）..."
             />
             <div id="searchResults" class="search-results"></div>
           </div>

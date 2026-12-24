@@ -217,12 +217,43 @@ select {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   margin-bottom: 10px;
 }
 
-.calendar-month {
-  font-size: 0.9rem;
+.calendar-selects {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.cal-select {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 4px 5px;
+  font-size: 0.8rem;
   font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+  outline: none;
+  min-width: 0;
+  transition: border-color 0.14s ease;
+}
+
+.cal-select:hover,
+.cal-select:focus {
+  border-color: var(--accent);
+}
+
+#calendarYearSelect {
+  flex: 1.25;
+}
+
+#calendarMonthSelect {
+  flex: 1;
 }
 
 .calendar-weekdays,
@@ -463,65 +494,15 @@ select {
   border-color: var(--danger);
 }
 
-.title-input {
-  width: 100%;
-  border: none;
-  background: transparent;
-  font-size: 1.25rem;
-  font-weight: 600;
-  padding: 18px 0 10px;
-  outline: none;
-}
-
-.title-input::placeholder {
-  color: var(--text-muted);
-  opacity: 0.65;
-}
-
-.mood-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 16px;
-}
-
-.mood-label {
-  font-size: 0.8rem;
-  color: var(--text-muted);
-  margin-right: 2px;
-}
-
-.mood-chip {
-  border: 1px solid var(--border);
-  background: var(--bg-elevated);
-  border-radius: 999px;
-  padding: 4px 11px;
-  font-size: 0.82rem;
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-
-.mood-chip:hover {
-  background: var(--bg-hover);
-  color: var(--text);
-}
-
-.mood-chip.active {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--text);
-}
-
 .diary-textarea {
   flex: 1;
   width: 100%;
-  min-height: 420px;
+  min-height: 460px;
+  margin-top: 18px;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--bg-elevated);
-  padding: 18px 20px;
+  padding: 20px 22px;
   font-size: 1rem;
   line-height: 1.85;
   resize: vertical;
@@ -693,19 +674,14 @@ select {
   margin-bottom: 4px;
 }
 
-.search-item-title {
-  font-weight: 600;
-  font-size: 0.94rem;
-  margin-bottom: 4px;
-}
-
 .search-item-snippet {
-  font-size: 0.86rem;
-  color: var(--text-muted);
+  font-size: 0.9rem;
+  color: var(--text);
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  white-space: pre-wrap;
 }
 
 /* 設定彈窗 */
