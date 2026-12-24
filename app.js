@@ -65,6 +65,16 @@ function base64ToUtf8(b64) {
   return new TextDecoder().decode(bytes);
 }
 
+function toBase64Url(str) {
+  return utf8ToBase64(str).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fromBase64Url(b64u) {
+  let b64 = b64u.replace(/-/g, "+").replace(/_/g, "/");
+  while (b64.length % 4) b64 += "=";
+  return base64ToUtf8(b64);
+}
+
 function entryToMarkdown(entry) {
   return [
     "---",
@@ -362,15 +372,27 @@ const els = {
   ghRepo: document.getElementById("ghRepo"),
   ghBranch: document.getElementById("ghBranch"),
   ghToken: document.getElementById("ghToken"),
+  toggleGhTokenBtn: document.getElementById("toggleGhTokenBtn"),
+  copyGhTokenBtn: document.getElementById("copyGhTokenBtn"),
   connectGithubBtn: document.getElementById("connectGithubBtn"),
   migrateLegacyBtn: document.getElementById("migrateLegacyBtn"),
   logoutGithubBtn: document.getElementById("logoutGithubBtn"),
   githubStatusMsg: document.getElementById("githubStatusMsg"),
+  pairUserSelect: document.getElementById("pairUserSelect"),
+  pairIncludeGemini: document.getElementById("pairIncludeGemini"),
+  generateQrBtn: document.getElementById("generateQrBtn"),
+  copyPairLinkBtn: document.getElementById("copyPairLinkBtn"),
+  hideQrBtn: document.getElementById("hideQrBtn"),
+  qrPreviewArea: document.getElementById("qrPreviewArea"),
+  qrCanvasBox: document.getElementById("qrCanvasBox"),
   geminiApiKey: document.getElementById("geminiApiKey"),
+  toggleGeminiKeyBtn: document.getElementById("toggleGeminiKeyBtn"),
+  copyGeminiKeyBtn: document.getElementById("copyGeminiKeyBtn"),
   geminiModel: document.getElementById("geminiModel"),
   saveAiConfigBtn: document.getElementById("saveAiConfigBtn"),
   clearAiConfigBtn: document.getElementById("clearAiConfigBtn"),
   aiConfigStatusMsg: document.getElementById("aiConfigStatusMsg"),
+  toast: document.getElementById("toast"),
   aiCorpusInfo: document.getElementById("aiCorpusInfo"),
   aiRefreshBtn: document.getElementById("aiRefreshBtn"),
   aiClearBtn: document.getElementById("aiClearBtn"),
@@ -1556,6 +1578,125 @@ function updateMigrateButtonVisibility() {
   }
 }
 
+let toastTimer = null;
+let lastGeneratedPairUrl = "";
+
+function showToast(message, duration = 3500) {
+  if (!els.toast) return;
+  els.toast.textContent = message;
+  els.toast.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    els.toast.classList.add("hidden");
+  }, duration);
+}
+
+async function copyTextToClipboard(text, successMsg) {
+  if (!text) {
+    showToast("目前沒有可複製的內容");
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(successMsg);
+  } catch (_) {
+    // 備援（部分非 HTTPS 環境）
+    const tmp = document.createElement("textarea");
+    tmp.value = text;
+    document.body.appendChild(tmp);
+    tmp.select();
+    document.execCommand("copy");
+    document.body.removeChild(tmp);
+    showToast(successMsg);
+  }
+}
+
+function buildPairingUrl() {
+  const owner = els.ghOwner.value.trim() || state.config.owner;
+  const repo = els.ghRepo.value.trim() || state.config.repo;
+  const branch = els.ghBranch.value.trim() || state.config.branch || "main";
+  const token = els.ghToken.value.trim() || state.config.token;
+  if (!owner || !repo || !token) {
+    throw new Error("請先填寫並連線 GitHub Owner、Repo 與 Token。");
+  }
+
+  const pairUser = els.pairUserSelect.value || state.currentUser;
+  const payload = { o: owner, r: repo, b: branch, t: token, u: pairUser };
+
+  const geminiKey = els.geminiApiKey.value.trim() || state.aiConfig.apiKey;
+  const geminiModel = els.geminiModel.value || state.aiConfig.model || "gemini-2.5-flash";
+  if (els.pairIncludeGemini.checked && geminiKey) {
+    payload.g = geminiKey;
+    payload.m = geminiModel;
+  }
+
+  const baseUrl =
+    location.protocol === "http:" || location.protocol === "https:"
+      ? `${location.origin}${location.pathname}`
+      : `https://${owner}.github.io/diary-web/`;
+
+  const encoded = toBase64Url(JSON.stringify(payload));
+  return `${baseUrl}#pair=${encoded}`;
+}
+
+function hideQrPreview() {
+  lastGeneratedPairUrl = "";
+  els.qrCanvasBox.innerHTML = "";
+  els.qrPreviewArea.classList.add("hidden");
+  els.copyPairLinkBtn.classList.add("hidden");
+  els.hideQrBtn.classList.add("hidden");
+}
+
+function tryApplyPairingFromHash() {
+  const hash = location.hash || "";
+  if (!hash.startsWith("#pair=")) return false;
+
+  const encoded = hash.slice("#pair=".length);
+  // 立刻從網址列移除金鑰片段，避免留在瀏覽紀錄或截圖中
+  try {
+    history.replaceState(null, "", `${location.pathname}${location.search}`);
+  } catch (_) {
+    location.hash = "";
+  }
+
+  try {
+    const data = JSON.parse(fromBase64Url(encoded));
+    if (!data || !data.o || !data.r || !data.t) {
+      throw new Error("配對資料不完整");
+    }
+
+    state.config = {
+      mode: "github",
+      owner: String(data.o),
+      repo: String(data.r),
+      branch: String(data.b || "main"),
+      token: String(data.t),
+    };
+    saveLocalConfig();
+
+    if (data.u && USERS.some((u) => u.id === data.u)) {
+      state.currentUser = data.u;
+      localStorage.setItem(STORAGE_KEYS.user, state.currentUser);
+      updateUserUI();
+    }
+
+    if (data.g) {
+      state.aiConfig = {
+        apiKey: String(data.g),
+        model: String(data.m || "gemini-2.5-flash"),
+      };
+      saveAiConfig();
+    }
+
+    state.aiDiaryCache = null;
+    showToast(`✅ 手機配對成功！已切換為 ${state.currentUser} 並自動同步日記`, 4500);
+    return true;
+  } catch (err) {
+    showToast(`配對連結無效：${err.message}`, 4500);
+    return false;
+  }
+}
+
 function openSettingsModal() {
   els.modeRadios.forEach((r) => {
     r.checked = r.value === state.config.mode;
@@ -1564,12 +1705,16 @@ function openSettingsModal() {
   els.ghRepo.value = state.config.repo || "";
   els.ghBranch.value = state.config.branch || "main";
   els.ghToken.value = state.config.token || "";
+  els.ghToken.type = "password";
+  els.pairUserSelect.value = state.currentUser;
+  hideQrPreview();
   els.githubConfigFields.classList.toggle("hidden", state.config.mode !== "github");
   updateMigrateButtonVisibility();
   els.githubStatusMsg.textContent = "";
   els.githubStatusMsg.className = "status-msg";
 
   els.geminiApiKey.value = state.aiConfig.apiKey || "";
+  els.geminiApiKey.type = "password";
   els.geminiModel.value = state.aiConfig.model || "gemini-2.5-flash";
   els.aiConfigStatusMsg.textContent = "";
   els.aiConfigStatusMsg.className = "status-msg";
@@ -1578,6 +1723,7 @@ function openSettingsModal() {
 }
 
 function closeSettingsModal() {
+  hideQrPreview();
   els.settingsModal.classList.add("hidden");
 }
 
@@ -1849,6 +1995,48 @@ function bindEvents() {
     els.githubStatusMsg.textContent = "已清除本機金鑰並切回本機試玩模式。";
   });
 
+  // 金鑰顯示／複製與手機 QR Code 配對
+  els.toggleGhTokenBtn.addEventListener("click", () => {
+    els.ghToken.type = els.ghToken.type === "password" ? "text" : "password";
+  });
+  els.copyGhTokenBtn.addEventListener("click", () => {
+    copyTextToClipboard(els.ghToken.value.trim(), "已複製 GitHub Token");
+  });
+  els.toggleGeminiKeyBtn.addEventListener("click", () => {
+    els.geminiApiKey.type = els.geminiApiKey.type === "password" ? "text" : "password";
+  });
+  els.copyGeminiKeyBtn.addEventListener("click", () => {
+    copyTextToClipboard(els.geminiApiKey.value.trim(), "已複製 Gemini API Key");
+  });
+
+  els.generateQrBtn.addEventListener("click", () => {
+    try {
+      if (typeof window.qrcode !== "function") {
+        throw new Error("QR Code 模組尚未載入完成，請重新整理頁面後再試。");
+      }
+      const pairUrl = buildPairingUrl();
+      lastGeneratedPairUrl = pairUrl;
+      const qr = window.qrcode(0, "L");
+      qr.addData(pairUrl, "Byte");
+      qr.make();
+      els.qrCanvasBox.innerHTML = qr.createSvgTag({ cellSize: 4, scalable: true });
+      els.qrPreviewArea.classList.remove("hidden");
+      els.copyPairLinkBtn.classList.remove("hidden");
+      els.hideQrBtn.classList.remove("hidden");
+      els.githubStatusMsg.className = "status-msg ok";
+      els.githubStatusMsg.textContent = `已產生「${els.pairUserSelect.value}」的手機配對 QR Code。`;
+    } catch (err) {
+      els.githubStatusMsg.className = "status-msg error";
+      els.githubStatusMsg.textContent = err.message;
+    }
+  });
+
+  els.copyPairLinkBtn.addEventListener("click", () => {
+    copyTextToClipboard(lastGeneratedPairUrl, "已複製手機配對連結");
+  });
+
+  els.hideQrBtn.addEventListener("click", hideQrPreview);
+
   // Gemini AI 設定與互動
   els.saveAiConfigBtn.addEventListener("click", () => {
     const apiKey = els.geminiApiKey.value.trim();
@@ -1938,6 +2126,7 @@ async function init() {
 
   loadLocalConfig();
   loadAiConfig();
+  tryApplyPairingFromHash();
   bindEvents();
   await loadEntriesForCurrentUser();
 }

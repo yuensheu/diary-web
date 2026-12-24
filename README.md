@@ -14,4 +14,4 @@
 - **內建 Gemini AI 日記問答**：切換到 `✨ AI 問答` 分頁，在 ⚙️ 設定填入自己的 Gemini API Key，即可直接用自然語言提問（自動讀取 `yuen` 與 `yayun` 所有日記，依提問指定的對象與時間區間分析統計，回答中的日期可直接點擊跳回原日記）
 - **雙儲存模式**：
   - **本機試玩模式（預設）**：暫存在 Chrome 瀏覽器內，內建 3 篇範例日記供體驗
-  - **GitHub 私人倉庫模式**：點右上角 ⚙️ 設定，填入你的 GitHub 帳號、Private Repo 名稱與 Fine-grained Token（需勾選該倉庫的 `Contents: Read and write` 權限），日記會依目前使用者自動存進對應資料夾
+  - **GitHub 私人倉庫模式**：點右上角 ⚙️ 設定，填入你的 GitHub 帳號、Private Repo 名稱與 Fine-grained Token（需勾選該倉庫的 `Contents: Read and write` 權限），日記會依目前使用者自動存進對應資料夾；支援**離線產生手機配對 QR Code**，手機掃描即自動完成設定與同步

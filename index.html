@@ -261,7 +261,11 @@
             </div>
             <div class="form-group">
               <label class="field-label" for="ghToken">Fine-grained Token</label>
-              <input id="ghToken" class="text-input" type="password" placeholder="github_pat_..." />
+              <div class="secret-input-wrap">
+                <input id="ghToken" class="text-input" type="password" placeholder="github_pat_..." />
+                <button id="toggleGhTokenBtn" class="icon-btn sm" type="button" title="顯示／隱藏 Token" aria-label="顯示或隱藏 Token">👁️</button>
+                <button id="copyGhTokenBtn" class="icon-btn sm" type="button" title="複製 Token" aria-label="複製 Token">📋</button>
+              </div>
             </div>
           </div>
           <p class="hint-text">
@@ -273,6 +277,38 @@
             <button id="logoutGithubBtn" class="ghost-danger-btn" type="button">清除本機金鑰</button>
           </div>
           <div id="githubStatusMsg" class="status-msg"></div>
+
+          <!-- 手機配對 QR Code -->
+          <div class="pair-box">
+            <div class="pair-box-head">
+              <strong>📱 手機快速配對（QR Code）</strong>
+              <span class="hint-text">在本機瀏覽器離線產生，不經過任何伺服器</span>
+            </div>
+            <div class="pair-controls">
+              <label class="pair-inline-field">
+                <span>手機預設身分</span>
+                <select id="pairUserSelect" class="select-input sm">
+                  <option value="yuen">yuen</option>
+                  <option value="yayun">yayun</option>
+                </select>
+              </label>
+              <label class="pair-checkbox">
+                <input type="checkbox" id="pairIncludeGemini" checked />
+                <span>一併帶入 Gemini API Key</span>
+              </label>
+            </div>
+            <div class="inline-actions">
+              <button id="generateQrBtn" class="secondary-btn" type="button">產生手機配對 QR Code</button>
+              <button id="copyPairLinkBtn" class="secondary-btn hidden" type="button">📋 複製配對連結</button>
+              <button id="hideQrBtn" class="ghost-danger-btn hidden" type="button">隱藏</button>
+            </div>
+            <div id="qrPreviewArea" class="qr-preview-area hidden">
+              <div id="qrCanvasBox" class="qr-box" aria-label="手機配對 QR Code"></div>
+              <p class="hint-text qr-warning">
+                用手機相機掃描即可自動填入設定並同步（載入後會立刻清除網址列金鑰）。請勿截圖外傳。
+              </p>
+            </div>
+          </div>
         </div>
 
         <hr class="divider" />
@@ -283,7 +319,11 @@
             <div class="form-row">
               <div class="form-group">
                 <label class="field-label" for="geminiApiKey">Gemini API Key</label>
-                <input id="geminiApiKey" class="text-input" type="password" placeholder="AIza..." />
+                <div class="secret-input-wrap">
+                  <input id="geminiApiKey" class="text-input" type="password" placeholder="AIza..." />
+                  <button id="toggleGeminiKeyBtn" class="icon-btn sm" type="button" title="顯示／隱藏 Key" aria-label="顯示或隱藏 Key">👁️</button>
+                  <button id="copyGeminiKeyBtn" class="icon-btn sm" type="button" title="複製 Key" aria-label="複製 Key">📋</button>
+                </div>
               </div>
               <div class="form-group">
                 <label class="field-label" for="geminiModel">模型</label>
@@ -318,6 +358,9 @@
     </div>
   </div>
 
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="qrcode.min.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
