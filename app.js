@@ -323,6 +323,8 @@ const els = {
   recentList: document.getElementById("recentList"),
   selectedDateHeading: document.getElementById("selectedDateHeading"),
   selectedDateSub: document.getElementById("selectedDateSub"),
+  prevDayBtn: document.getElementById("prevDayBtn"),
+  nextDayBtn: document.getElementById("nextDayBtn"),
   saveStatus: document.getElementById("saveStatus"),
   deleteEntryBtn: document.getElementById("deleteEntryBtn"),
   saveEntryBtn: document.getElementById("saveEntryBtn"),
@@ -1050,6 +1052,14 @@ function bindEvents() {
     closeMobileSidebar();
   });
 
+  els.prevDayBtn.addEventListener("click", () => {
+    selectDate(shiftDays(state.selectedDate, -1));
+  });
+
+  els.nextDayBtn.addEventListener("click", () => {
+    selectDate(shiftDays(state.selectedDate, 1));
+  });
+
   els.entryContent.addEventListener("input", scheduleAutoSave);
 
   els.saveEntryBtn.addEventListener("click", saveCurrentEntry);
@@ -1066,6 +1076,15 @@ function bindEvents() {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
       e.preventDefault();
       if (state.view === "write") saveCurrentEntry();
+    }
+    if (e.altKey && state.view === "write" && els.settingsModal.classList.contains("hidden")) {
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        selectDate(shiftDays(state.selectedDate, -1));
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        selectDate(shiftDays(state.selectedDate, 1));
+      }
     }
     if (e.key === "Escape") {
       closeSettingsModal();

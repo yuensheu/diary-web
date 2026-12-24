@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>我的日記</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=LXGW+WenKai+TC:wght@400;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -88,11 +91,17 @@
     <main class="main-content">
       <!-- 寫日記視圖 -->
       <section id="viewWrite" class="view active">
-        <div class="editor-container">
+        <div class="editor-container paper-sheet">
           <div class="editor-topbar">
-            <div>
+            <div class="date-block">
               <div class="date-heading" id="selectedDateHeading">2026 年 12 月 24 日</div>
-              <div class="date-sub" id="selectedDateSub">週四</div>
+              <div class="date-sub-row">
+                <div class="date-sub" id="selectedDateSub">週四</div>
+                <div class="day-nav-group" role="group" aria-label="切換日期">
+                  <button id="prevDayBtn" type="button" class="day-nav-btn" title="前一天 (Alt + ←)">‹ 前一天</button>
+                  <button id="nextDayBtn" type="button" class="day-nav-btn" title="下一天 (Alt + →)">下一天 ›</button>
+                </div>
+              </div>
             </div>
             <div class="editor-meta-actions">
               <span id="saveStatus" class="save-status">已就緒</span>

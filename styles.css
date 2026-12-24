@@ -1,48 +1,67 @@
 /* =========================================================
-   MyDiary — 簡約原型樣式（預設深色模式，支援亮／暗切換）
+   MyDiary — 手帳紙張感樣式（預設深夜炭黑美術紙，支援暖白手作紙切換）
    ========================================================= */
 
 :root,
 [data-theme="dark"] {
-  --bg: #111318;
-  --bg-elevated: #171a21;
-  --bg-subtle: #1e222c;
-  --bg-hover: #252a36;
-  --border: #272c38;
-  --text: #e7e9ef;
-  --text-muted: #8f98ab;
-  --accent: #7b93ff;
-  --accent-soft: rgba(123, 147, 255, 0.16);
-  --accent-text: #ffffff;
-  --danger: #f06e7a;
-  --danger-soft: rgba(240, 110, 122, 0.14);
-  --success: #5bd198;
-  --heat-0: #1e222c;
-  --heat-1: #2b3f6b;
-  --heat-2: #4867ad;
-  --heat-3: #7b93ff;
-  --shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+  --font-handwriting: "LXGW WenKai TC", "Kaiti TC", "DFKai-SB", "BiauKai", serif;
+  --line-step: 36px;
+  --paper-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+
+  --bg: #121210;
+  --bg-elevated: #181715;
+  --bg-subtle: #201f1c;
+  --bg-hover: #292723;
+  --border: #2e2c27;
+  --text: #eae5da;
+  --text-muted: #979084;
+  --accent: #caa168;
+  --accent-soft: rgba(202, 161, 104, 0.16);
+  --accent-text: #161411;
+  --danger: #e4747d;
+  --danger-soft: rgba(228, 116, 125, 0.14);
+  --success: #6bc497;
+  --heat-0: #22201d;
+  --heat-1: #544530;
+  --heat-2: #8c6f46;
+  --heat-3: #caa168;
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+
+  --paper-bg: #1c1b18;
+  --paper-border: #312e28;
+  --paper-rule: rgba(235, 224, 206, 0.065);
+  --paper-shadow: 0 14px 36px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 248, 232, 0.045);
+  --noise-opacity-bg: 0.045;
+  --noise-opacity-paper: 0.06;
 }
 
 [data-theme="light"] {
-  --bg: #f6f6f2;
-  --bg-elevated: #ffffff;
-  --bg-subtle: #efefe9;
-  --bg-hover: #e7e7df;
-  --border: #e2e2da;
-  --text: #1f2328;
-  --text-muted: #666e7a;
-  --accent: #4c64d4;
-  --accent-soft: rgba(76, 100, 212, 0.12);
-  --accent-text: #ffffff;
-  --danger: #d64555;
-  --danger-soft: rgba(214, 69, 85, 0.1);
-  --success: #259b63;
-  --heat-0: #e9e9e2;
-  --heat-1: #bfd0fa;
-  --heat-2: #7e9bf0;
-  --heat-3: #4c64d4;
-  --shadow: 0 12px 32px rgba(15, 23, 42, 0.12);
+  --bg: #ebe4d7;
+  --bg-elevated: #f3ede0;
+  --bg-subtle: #eae2d3;
+  --bg-hover: #e1d7c5;
+  --border: #dcd2c0;
+  --text: #2c251d;
+  --text-muted: #766a5c;
+  --accent: #8f5f32;
+  --accent-soft: rgba(143, 95, 50, 0.13);
+  --accent-text: #fdfaf3;
+  --danger: #c64752;
+  --danger-soft: rgba(198, 71, 82, 0.1);
+  --success: #2f8b5e;
+  --heat-0: #e6decf;
+  --heat-1: #dcc4a4;
+  --heat-2: #be9463;
+  --heat-3: #8f5f32;
+  --shadow: 0 12px 32px rgba(62, 47, 29, 0.12);
+
+  --paper-bg: #faf6ec;
+  --paper-border: #dfd6c4;
+  --paper-rule: rgba(124, 98, 68, 0.11);
+  --paper-shadow: 0 10px 28px rgba(74, 57, 36, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --noise-opacity-bg: 0.055;
+  --noise-opacity-paper: 0.07;
 }
 
 * {
@@ -56,9 +75,25 @@ body {
   height: 100%;
   background: var(--bg);
   color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+  font-family: var(--font-ui);
   line-height: 1.6;
-  transition: background-color 0.18s ease, color 0.18s ease;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  background-image: var(--paper-noise);
+  background-repeat: repeat;
+  opacity: var(--noise-opacity-bg);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.app-shell {
+  position: relative;
+  z-index: 1;
 }
 
 button,
@@ -446,7 +481,8 @@ select {
 }
 
 .recent-item-title {
-  font-size: 0.85rem;
+  font-family: var(--font-handwriting);
+  font-size: 0.9rem;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -466,13 +502,39 @@ select {
   display: block;
 }
 
-/* 編輯器 */
+/* 編輯器與紙張感卡片 */
 .editor-container {
-  max-width: 780px;
+  max-width: 800px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
   min-height: calc(100vh - 56px);
+}
+
+.paper-sheet {
+  position: relative;
+  background: var(--paper-bg);
+  border: 1px solid var(--paper-border);
+  border-radius: 14px;
+  box-shadow: var(--paper-shadow);
+  padding: 26px 32px 20px;
+  overflow: hidden;
+}
+
+.paper-sheet::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: var(--paper-noise);
+  background-repeat: repeat;
+  opacity: var(--noise-opacity-paper);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.paper-sheet > * {
+  position: relative;
+  z-index: 1;
 }
 
 .editor-topbar {
@@ -480,14 +542,30 @@ select {
   justify-content: space-between;
   align-items: flex-start;
   gap: 16px;
+  flex-wrap: wrap;
   padding-bottom: 16px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--paper-border);
+}
+
+.date-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .date-heading {
-  font-size: 1.4rem;
-  font-weight: 650;
-  letter-spacing: 0.01em;
+  font-family: var(--font-handwriting);
+  font-size: 1.65rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1.25;
+}
+
+.date-sub-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
 .date-sub {
@@ -495,10 +573,34 @@ select {
   color: var(--text-muted);
 }
 
+.day-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.day-nav-btn {
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  border-radius: 7px;
+  padding: 3px 10px;
+  font-size: 0.78rem;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.day-nav-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--accent);
+  color: var(--text);
+}
+
 .editor-meta-actions {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
 }
 
 .save-status {
@@ -551,32 +653,41 @@ select {
 .diary-textarea {
   flex: 1;
   width: 100%;
-  min-height: 460px;
-  margin-top: 18px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--bg-elevated);
-  padding: 20px 22px;
-  font-size: 1rem;
-  line-height: 1.85;
+  min-height: 468px;
+  margin-top: 8px;
+  border: none;
+  border-radius: 6px;
+  background-color: transparent;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent calc(var(--line-step) - 1px),
+    var(--paper-rule) calc(var(--line-step) - 1px),
+    var(--paper-rule) var(--line-step)
+  );
+  background-size: 100% var(--line-step);
+  background-position: 0 18px;
+  background-attachment: local;
+  padding: 18px 6px 24px;
+  font-family: var(--font-handwriting);
+  font-size: 1.12rem;
+  line-height: var(--line-step);
+  letter-spacing: 0.025em;
   resize: vertical;
   outline: none;
-  transition: border-color 0.15s ease;
-}
-
-.diary-textarea:focus {
-  border-color: var(--accent);
 }
 
 .diary-textarea::placeholder {
   color: var(--text-muted);
-  opacity: 0.65;
+  opacity: 0.62;
 }
 
 .editor-footer {
   display: flex;
   justify-content: space-between;
-  padding-top: 10px;
+  padding-top: 12px;
+  margin-top: 8px;
+  border-top: 1px solid var(--paper-border);
   font-size: 0.8rem;
 }
 
@@ -729,7 +840,8 @@ select {
 }
 
 .search-item-snippet {
-  font-size: 0.9rem;
+  font-family: var(--font-handwriting);
+  font-size: 0.96rem;
   color: var(--text);
   display: -webkit-box;
   -webkit-line-clamp: 3;
@@ -913,7 +1025,12 @@ select {
   }
 
   .main-content {
-    padding: 18px 16px;
+    padding: 14px 12px;
+  }
+
+  .paper-sheet {
+    padding: 18px 18px 16px;
+    border-radius: 12px;
   }
 
   .stat-cards {
