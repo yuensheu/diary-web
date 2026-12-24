@@ -17,6 +17,13 @@ const USERS = [
   { id: "yayun", label: "yayun" },
 ];
 const LEGACY_ROOT_OWNER = "yuen";
+const DEFAULT_NOTE_COLOR_BY_AUTHOR = {
+  yayun: "rose",
+  yuen: "blue",
+};
+const VALID_NOTE_COLORS = new Set(["rose", "blue", "gold", "sage", "lavender"]);
+const NOTES_PREVIEW_LIMIT = 4;
+const NOTES_MARKER = "<!-- diary-notes -->";
 
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 const DEPRECATED_GEMINI_MODELS = new Set([
@@ -183,23 +190,79 @@ function formatRemainingMmSs(expiresAt) {
   return { remainSec, text: `${mm}:${ss}` };
 }
 
+function serializeNotesBlock(notes) {
+  if (!Array.isArray(notes) || notes.length === 0) return "";
+  const blocks = notes.map((n) => {
+    const id = String(n.id || `n_${Date.now()}`).replace(/"/g, "");
+    const author = String(n.author || "yuen").replace(/"/g, "");
+    const date = String(n.date || todayKey()).replace(/"/g, "");
+    const color = VALID_NOTE_COLORS.has(n.color)
+      ? n.color
+      : DEFAULT_NOTE_COLOR_BY_AUTHOR[author] || "rose";
+    const safeText = (n.text || "").replace(/\[\/note\]/gi, "[/note ]").trim();
+    return `[note id="${id}" author="${author}" date="${date}" color="${color}"]\n${safeText}\n[/note]`;
+  });
+  return `\n\n${NOTES_MARKER}\n${blocks.join("\n\n")}`;
+}
+
+function parseBodyAndNotes(rawBody) {
+  const markerIdx = rawBody.indexOf(NOTES_MARKER);
+  if (markerIdx === -1) {
+    return { content: rawBody, notes: [] };
+  }
+  const content = rawBody.slice(0, markerIdx).replace(/\s+$/, "");
+  const notesRaw = rawBody.slice(markerIdx + NOTES_MARKER.length);
+  const notes = [];
+  const noteRegex = /\[note([^\]]*)\]\r?\n([\s\S]*?)\r?\n\[\/note\]/g;
+  let match;
+  let seq = 1;
+  while ((match = noteRegex.exec(notesRaw)) !== null) {
+    const attrStr = match[1] || "";
+    const text = (match[2] || "").trim();
+    const attrs = {};
+    const attrRegex = /(\w+)="([^"]*)"/g;
+    let am;
+    while ((am = attrRegex.exec(attrStr)) !== null) {
+      attrs[am[1]] = am[2];
+    }
+    const author = attrs.author || "yuen";
+    const color = VALID_NOTE_COLORS.has(attrs.color)
+      ? attrs.color
+      : DEFAULT_NOTE_COLOR_BY_AUTHOR[author] || "rose";
+    if (text) {
+      notes.push({
+        id: attrs.id || `n_${seq++}`,
+        author,
+        date: attrs.date || "",
+        color,
+        text,
+      });
+    }
+  }
+  return { content, notes };
+}
+
 function entryToMarkdown(entry) {
+  const body = (entry.content || "").replace(/\s+$/, "");
+  const notesPart = serializeNotesBlock(entry.notes);
   return [
     "---",
     `date: ${entry.date}`,
     `updatedAt: ${entry.updatedAt || new Date().toISOString()}`,
     "---",
     "",
-    entry.content || "",
+    `${body}${notesPart}`,
   ].join("\n");
 }
 
 function markdownToEntry(dateStr, rawText, metaExtra = {}) {
   const match = rawText.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
   if (!match) {
+    const parsed = parseBodyAndNotes(rawText.trim());
     return {
       date: dateStr,
-      content: rawText.trim(),
+      content: parsed.content,
+      notes: parsed.notes,
       updatedAt: "",
       sha: metaExtra.sha || null,
       filePath: metaExtra.filePath || null,
@@ -216,11 +279,13 @@ function markdownToEntry(dateStr, rawText, metaExtra = {}) {
       meta[k] = v;
     }
   });
-  const body = match[2].replace(/^\r?\n/, "");
+  const rawBody = match[2].replace(/^\r?\n/, "");
+  const parsed = parseBodyAndNotes(rawBody);
   return {
     date: meta.date || dateStr,
     updatedAt: meta.updatedAt || "",
-    content: body || meta.title || "",
+    content: parsed.content || meta.title || "",
+    notes: parsed.notes,
     sha: metaExtra.sha || null,
     filePath: metaExtra.filePath || null,
     isLegacyRoot: Boolean(metaExtra.isLegacyRoot),
@@ -420,6 +485,10 @@ const state = {
   loading: false,
   autoSaveTimer: null,
   flipRafId: null,
+  notesExpanded: false,
+  noteComposerAuthor: "yayun",
+  noteComposerColor: "rose",
+  editingNoteId: null,
 };
 
 // ---------- DOM 參照 ----------
@@ -460,6 +529,17 @@ const els = {
   deleteEntryBtn: document.getElementById("deleteEntryBtn"),
   saveEntryBtn: document.getElementById("saveEntryBtn"),
   entryContent: document.getElementById("entryContent"),
+  notesCountBadge: document.getElementById("notesCountBadge"),
+  toggleNotesCollapseBtn: document.getElementById("toggleNotesCollapseBtn"),
+  openNoteComposerBtn: document.getElementById("openNoteComposerBtn"),
+  notesList: document.getElementById("notesList"),
+  noteComposer: document.getElementById("noteComposer"),
+  noteAuthorBtns: document.querySelectorAll(".note-author-btn"),
+  inkSwatches: document.querySelectorAll(".ink-swatch"),
+  noteComposerDateHint: document.getElementById("noteComposerDateHint"),
+  noteComposerInput: document.getElementById("noteComposerInput"),
+  cancelNoteBtn: document.getElementById("cancelNoteBtn"),
+  submitNoteBtn: document.getElementById("submitNoteBtn"),
   wordCount: document.getElementById("wordCount"),
   updatedAtText: document.getElementById("updatedAtText"),
   statsYearSelect: document.getElementById("statsYearSelect"),
@@ -868,6 +948,227 @@ function renderEditor() {
       : "這一天還沒有記錄";
   els.saveStatus.textContent = entry ? "已儲存" : "空白日期";
   state.dirty = false;
+  state.notesExpanded = false;
+  closeNoteComposer();
+  renderNotes();
+}
+
+function getNotesForSelectedDate() {
+  const entry = state.entries[state.selectedDate];
+  return entry && Array.isArray(entry.notes) ? entry.notes : [];
+}
+
+function computeYearsLaterLabel(entryDateStr, noteDateStr) {
+  if (!entryDateStr || !noteDateStr) return "";
+  const ey = Number(entryDateStr.slice(0, 4));
+  const ny = Number(noteDateStr.slice(0, 4));
+  const diff = ny - ey;
+  if (diff >= 1) return `${diff} 年後回顧`;
+  return "";
+}
+
+function updateNoteComposerControlsUI() {
+  els.noteAuthorBtns.forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.author === state.noteComposerAuthor);
+  });
+  els.inkSwatches.forEach((sw) => {
+    sw.classList.toggle("active", sw.dataset.color === state.noteComposerColor);
+  });
+  const colorVar = `var(--ink-${state.noteComposerColor})`;
+  els.noteComposerInput.style.color = colorVar;
+  els.submitNoteBtn.textContent = state.editingNoteId ? "更新註解" : "加入註解";
+}
+
+function openNoteComposer(editNote = null) {
+  if (editNote) {
+    state.editingNoteId = editNote.id;
+    state.noteComposerAuthor = editNote.author || state.currentUser;
+    state.noteComposerColor = VALID_NOTE_COLORS.has(editNote.color)
+      ? editNote.color
+      : DEFAULT_NOTE_COLOR_BY_AUTHOR[state.noteComposerAuthor] || "rose";
+    els.noteComposerInput.value = editNote.text || "";
+    els.noteComposerDateHint.textContent = editNote.date ? `註解日期：${editNote.date}` : "";
+  } else {
+    state.editingNoteId = null;
+    // 預設帶入另一位或目前使用者皆可一鍵切換：看別人日記時自然可選自己
+    state.noteComposerAuthor = state.currentUser;
+    state.noteComposerColor = DEFAULT_NOTE_COLOR_BY_AUTHOR[state.noteComposerAuthor] || "blue";
+    els.noteComposerInput.value = "";
+    els.noteComposerDateHint.textContent = `日期：${todayKey()}`;
+  }
+  updateNoteComposerControlsUI();
+  els.noteComposer.classList.remove("hidden");
+  setTimeout(() => els.noteComposerInput.focus(), 40);
+}
+
+function closeNoteComposer() {
+  state.editingNoteId = null;
+  els.noteComposer.classList.add("hidden");
+  els.noteComposerInput.value = "";
+}
+
+function renderNotes() {
+  const notes = getNotesForSelectedDate();
+  els.notesCountBadge.textContent = `${notes.length} 則`;
+
+  const hasOverflow = notes.length > NOTES_PREVIEW_LIMIT;
+  els.toggleNotesCollapseBtn.classList.toggle("hidden", !hasOverflow);
+  if (hasOverflow) {
+    els.toggleNotesCollapseBtn.textContent = state.notesExpanded
+      ? "收合部分"
+      : `展開全部 (${notes.length})`;
+  }
+
+  els.notesList.innerHTML = "";
+  if (notes.length === 0) {
+    return;
+  }
+
+  const visibleNotes =
+    hasOverflow && !state.notesExpanded
+      ? notes.slice(notes.length - NOTES_PREVIEW_LIMIT)
+      : notes;
+
+  if (hasOverflow && !state.notesExpanded) {
+    const hiddenCount = notes.length - NOTES_PREVIEW_LIMIT;
+    const expandBtn = document.createElement("button");
+    expandBtn.type = "button";
+    expandBtn.className = "notes-expand-btn";
+    expandBtn.textContent = `顯示較早的 ${hiddenCount} 則批註（共 ${notes.length} 則）`;
+    expandBtn.addEventListener("click", () => {
+      state.notesExpanded = true;
+      renderNotes();
+    });
+    els.notesList.appendChild(expandBtn);
+  }
+
+  visibleNotes.forEach((note) => {
+    const color = VALID_NOTE_COLORS.has(note.color)
+      ? note.color
+      : DEFAULT_NOTE_COLOR_BY_AUTHOR[note.author] || "rose";
+    const card = document.createElement("article");
+    card.className = `note-card ink-${color}`;
+
+    const head = document.createElement("div");
+    head.className = "note-card-head";
+
+    const meta = document.createElement("div");
+    meta.className = "note-card-meta";
+
+    const authorSpan = document.createElement("span");
+    authorSpan.className = "note-author-name";
+    authorSpan.textContent = note.author || "yuen";
+    meta.appendChild(authorSpan);
+
+    if (note.date) {
+      const dateSpan = document.createElement("span");
+      dateSpan.textContent = `· ${note.date}`;
+      meta.appendChild(dateSpan);
+    }
+
+    const yearsTag = computeYearsLaterLabel(state.selectedDate, note.date);
+    if (yearsTag) {
+      const tagSpan = document.createElement("span");
+      tagSpan.className = "note-years-tag";
+      tagSpan.textContent = yearsTag;
+      meta.appendChild(tagSpan);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "note-card-actions";
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "note-mini-btn";
+    editBtn.textContent = "編輯";
+    editBtn.addEventListener("click", () => openNoteComposer(note));
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "note-mini-btn danger";
+    delBtn.textContent = "刪除";
+    delBtn.addEventListener("click", () => deleteNoteById(note.id));
+
+    actions.appendChild(editBtn);
+    actions.appendChild(delBtn);
+
+    head.appendChild(meta);
+    head.appendChild(actions);
+
+    const body = document.createElement("div");
+    body.className = "note-card-body";
+    body.textContent = note.text;
+
+    card.appendChild(head);
+    card.appendChild(body);
+    els.notesList.appendChild(card);
+  });
+}
+
+async function upsertNoteFromComposer(e) {
+  if (e) e.preventDefault();
+  const text = els.noteComposerInput.value.trim();
+  if (!text) return;
+
+  const existingEntry = state.entries[state.selectedDate];
+  const nextNotes = existingEntry && Array.isArray(existingEntry.notes)
+    ? [...existingEntry.notes]
+    : [];
+
+  if (state.editingNoteId) {
+    const idx = nextNotes.findIndex((n) => n.id === state.editingNoteId);
+    if (idx !== -1) {
+      nextNotes[idx] = {
+        ...nextNotes[idx],
+        author: state.noteComposerAuthor,
+        color: state.noteComposerColor,
+        text,
+      };
+    }
+  } else {
+    nextNotes.push({
+      id: `n_${Date.now().toString(36)}`,
+      author: state.noteComposerAuthor,
+      date: todayKey(),
+      color: state.noteComposerColor,
+      text,
+    });
+    state.notesExpanded = true;
+  }
+
+  // 更新記憶體中的 notes 並立即儲存整篇日記
+  state.entries[state.selectedDate] = {
+    date: state.selectedDate,
+    content: els.entryContent.value,
+    notes: nextNotes,
+    updatedAt: existingEntry ? existingEntry.updatedAt : "",
+    sha: existingEntry ? existingEntry.sha : null,
+    filePath: existingEntry ? existingEntry.filePath : null,
+    isLegacyRoot: existingEntry ? Boolean(existingEntry.isLegacyRoot) : false,
+  };
+
+  closeNoteComposer();
+  renderNotes();
+  await saveCurrentEntry();
+}
+
+async function deleteNoteById(noteId) {
+  const existingEntry = state.entries[state.selectedDate];
+  if (!existingEntry || !Array.isArray(existingEntry.notes)) return;
+  if (!confirm("確定要刪除這則註解嗎？")) return;
+
+  const nextNotes = existingEntry.notes.filter((n) => n.id !== noteId);
+  state.entries[state.selectedDate] = {
+    ...existingEntry,
+    content: els.entryContent.value,
+    notes: nextNotes,
+  };
+  renderNotes();
+  if (!els.entryContent.value.trim() && nextNotes.length === 0) {
+    await deleteCurrentEntry();
+  } else {
+    await saveCurrentEntry();
+  }
 }
 
 function updateWordCount() {
@@ -1191,19 +1492,21 @@ async function saveCurrentEntry() {
   clearTimeout(state.autoSaveTimer);
   if (state.loading) return;
   const content = els.entryContent.value;
+  const targetDate = state.selectedDate;
+  const targetUser = state.currentUser;
+  const existing = state.entries[targetDate];
+  const notes = existing && Array.isArray(existing.notes) ? existing.notes : [];
 
-  if (!content.trim()) {
+  if (!content.trim() && notes.length === 0) {
     els.saveStatus.textContent = "尚無內容";
     state.dirty = false;
     return;
   }
 
-  const targetDate = state.selectedDate;
-  const targetUser = state.currentUser;
-  const existing = state.entries[targetDate];
   const entry = {
     date: targetDate,
     content,
+    notes,
     updatedAt: new Date().toISOString(),
     sha: existing ? existing.sha : null,
     filePath: existing ? existing.filePath : null,
@@ -1355,7 +1658,14 @@ function renderSearchResults() {
   const matches = allDates.filter((d) => {
     if (!q) return true;
     const e = state.entries[d];
-    return d.includes(q) || (e.content || "").toLowerCase().includes(q);
+    const notesHit =
+      Array.isArray(e.notes) &&
+      e.notes.some(
+        (n) =>
+          (n.text || "").toLowerCase().includes(q) ||
+          (n.author || "").toLowerCase().includes(q)
+      );
+    return d.includes(q) || (e.content || "").toLowerCase().includes(q) || notesHit;
   });
 
   els.searchCountText.textContent = q
@@ -1377,10 +1687,14 @@ function renderSearchResults() {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "search-item";
+    const noteCount = Array.isArray(e.notes) ? e.notes.length : 0;
+    const metaRight = noteCount > 0
+      ? `${countChars(e.content)} 字 · ✏️ ${noteCount} 則註解`
+      : `${countChars(e.content)} 字`;
     btn.innerHTML = `
       <div class="search-item-head">
         <span>${d}</span>
-        <span>${countChars(e.content)} 字</span>
+        <span>${metaRight}</span>
       </div>
       <div class="search-item-snippet"></div>
     `;
@@ -1407,7 +1721,14 @@ function exportYearMarkdown() {
   const combined = dates
     .map((d) => {
       const e = state.entries[d];
-      return `## ${e.date}\n\n${e.content || ""}`;
+      const notesText =
+        Array.isArray(e.notes) && e.notes.length > 0
+          ? "\n\n" +
+            e.notes
+              .map((n) => `> [${n.author} · ${n.date || ""} 批註] ${n.text}`)
+              .join("\n>\n")
+          : "";
+      return `## ${e.date}\n\n${e.content || ""}${notesText}`;
     })
     .join("\n\n---\n\n");
 
@@ -1486,7 +1807,17 @@ function buildDiaryCorpusText(allByUser) {
       return;
     }
     const entriesText = dates
-      .map((d) => `[${d}]\n${(map[d].content || "").trim()}`)
+      .map((d) => {
+        const e = map[d];
+        const notesPart =
+          Array.isArray(e.notes) && e.notes.length > 0
+            ? "\n" +
+              e.notes
+                .map((n) => `[批註 | 作者: ${n.author} | 日期: ${n.date || ""}] ${n.text}`)
+                .join("\n")
+            : "";
+        return `[${d}]\n${(e.content || "").trim()}${notesPart}`;
+      })
       .join("\n\n");
     sections.push(`=== 使用者：${u.id}（共 ${dates.length} 篇）===\n${entriesText}`);
   });
@@ -2087,12 +2418,26 @@ function bindEvents() {
 
       const now = performance.now();
 
-      // 長篇日記優先讓內文捲動，到底／到頂停頓一下再捲頁
+      // 長篇日記或有多則批註時，優先讓文字框或主區域正常捲動；到頂／到底停頓一下再捲頁
       const ta = els.entryContent;
       if (e.target === ta && ta.scrollHeight > ta.clientHeight + 2) {
         const atTop = ta.scrollTop <= 1;
         const atBottom = ta.scrollTop + ta.clientHeight >= ta.scrollHeight - 2;
         if ((e.deltaY < 0 && !atTop) || (e.deltaY > 0 && !atBottom)) {
+          lastInnerScrollAt = now;
+          wheelAccum = 0;
+          return;
+        }
+        if (now - lastInnerScrollAt < 350) {
+          return;
+        }
+      }
+
+      const mc = els.mainContent;
+      if (mc.scrollHeight > mc.clientHeight + 4) {
+        const mcAtTop = mc.scrollTop <= 1;
+        const mcAtBottom = mc.scrollTop + mc.clientHeight >= mc.scrollHeight - 2;
+        if ((e.deltaY < 0 && !mcAtTop) || (e.deltaY > 0 && !mcAtBottom)) {
           lastInnerScrollAt = now;
           wheelAccum = 0;
           return;
@@ -2126,6 +2471,41 @@ function bindEvents() {
   );
 
   els.entryContent.addEventListener("input", scheduleAutoSave);
+
+  // 下方彩色批註區互動
+  els.openNoteComposerBtn.addEventListener("click", () => {
+    if (els.noteComposer.classList.contains("hidden")) {
+      openNoteComposer(null);
+    } else {
+      closeNoteComposer();
+    }
+  });
+  els.cancelNoteBtn.addEventListener("click", closeNoteComposer);
+  els.toggleNotesCollapseBtn.addEventListener("click", () => {
+    state.notesExpanded = !state.notesExpanded;
+    renderNotes();
+  });
+  els.noteAuthorBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.noteComposerAuthor = btn.dataset.author;
+      state.noteComposerColor =
+        DEFAULT_NOTE_COLOR_BY_AUTHOR[state.noteComposerAuthor] || "blue";
+      updateNoteComposerControlsUI();
+    });
+  });
+  els.inkSwatches.forEach((sw) => {
+    sw.addEventListener("click", () => {
+      state.noteComposerColor = sw.dataset.color;
+      updateNoteComposerControlsUI();
+    });
+  });
+  els.noteComposer.addEventListener("submit", upsertNoteFromComposer);
+  els.noteComposerInput.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      upsertNoteFromComposer();
+    }
+  });
 
   els.saveEntryBtn.addEventListener("click", saveCurrentEntry);
   els.deleteEntryBtn.addEventListener("click", deleteCurrentEntry);

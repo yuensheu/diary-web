@@ -118,6 +118,57 @@
               placeholder="寫下今天發生的事、想法，或是前幾天補記的回憶..."
             ></textarea>
 
+            <!-- 下方彩色批註與回顧區 -->
+            <section id="notesSection" class="notes-section" aria-label="批註與回顧">
+              <div class="notes-header">
+                <div class="notes-title-group">
+                  <span class="notes-title">✏️ 批註與回顧</span>
+                  <span id="notesCountBadge" class="notes-count">0 則</span>
+                </div>
+                <div class="notes-header-actions">
+                  <button id="toggleNotesCollapseBtn" type="button" class="day-nav-btn hidden">展開全部</button>
+                  <button id="openNoteComposerBtn" type="button" class="day-nav-btn accent-outline">＋ 寫註解</button>
+                </div>
+              </div>
+
+              <div id="notesList" class="notes-list"></div>
+
+              <form id="noteComposer" class="note-composer hidden">
+                <div class="note-composer-controls">
+                  <div class="note-control-group">
+                    <span class="field-label">署名</span>
+                    <div class="note-author-pills" role="group" aria-label="註解作者">
+                      <button type="button" class="note-author-btn" data-author="yuen">yuen</button>
+                      <button type="button" class="note-author-btn" data-author="yayun">yayun</button>
+                    </div>
+                  </div>
+                  <div class="note-control-group">
+                    <span class="field-label">墨水色</span>
+                    <div class="ink-picker" role="group" aria-label="選擇墨水色">
+                      <button type="button" class="ink-swatch" data-color="rose" title="玫瑰粉（yayun 預設）" aria-label="玫瑰粉"></button>
+                      <button type="button" class="ink-swatch" data-color="blue" title="湖水藍（yuen 預設）" aria-label="湖水藍"></button>
+                      <button type="button" class="ink-swatch" data-color="gold" title="暖琥珀金" aria-label="暖琥珀金"></button>
+                      <button type="button" class="ink-swatch" data-color="sage" title="森林墨綠" aria-label="森林墨綠"></button>
+                      <button type="button" class="ink-swatch" data-color="lavender" title="薰衣草紫" aria-label="薰衣草紫"></button>
+                    </div>
+                  </div>
+                  <span id="noteComposerDateHint" class="muted-text note-date-hint"></span>
+                </div>
+
+                <textarea
+                  id="noteComposerInput"
+                  class="note-composer-textarea"
+                  rows="3"
+                  placeholder="寫下給這篇日記的註解或多年後的回顧（Ctrl + Enter 快速儲存）..."
+                ></textarea>
+
+                <div class="inline-actions note-composer-actions">
+                  <button id="cancelNoteBtn" type="button" class="secondary-btn">取消</button>
+                  <button id="submitNoteBtn" type="submit" class="primary-btn">加入註解</button>
+                </div>
+              </form>
+            </section>
+
             <div class="editor-footer">
               <span id="wordCount" class="muted-text">0 字</span>
               <span id="updatedAtText" class="muted-text">尚未儲存</span>
