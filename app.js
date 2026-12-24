@@ -18,6 +18,13 @@ const USERS = [
 ];
 const LEGACY_ROOT_OWNER = "yuen";
 
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+const DEPRECATED_GEMINI_MODELS = new Set([
+  "gemini-2.5-flash",
+  "gemini-2.5-pro",
+  "gemini-2.0-flash",
+]);
+
 const WEEKDAYS = ["週日", "週一", "週二", "週三", "週四", "週五", "週六"];
 
 // ---------- 日期與文字工具 ----------
@@ -303,7 +310,7 @@ const state = {
   },
   aiConfig: {
     apiKey: "",
-    model: "gemini-2.5-flash",
+    model: DEFAULT_GEMINI_MODEL,
   },
   aiMessages: [], // { role: "user" | "model", text, isError? }
   aiDiaryCache: null, // { yuen: {...}, yayun: {...} }
@@ -389,6 +396,7 @@ const els = {
   toggleGeminiKeyBtn: document.getElementById("toggleGeminiKeyBtn"),
   copyGeminiKeyBtn: document.getElementById("copyGeminiKeyBtn"),
   geminiModel: document.getElementById("geminiModel"),
+  refreshModelsBtn: document.getElementById("refreshModelsBtn"),
   saveAiConfigBtn: document.getElementById("saveAiConfigBtn"),
   clearAiConfigBtn: document.getElementById("clearAiConfigBtn"),
   aiConfigStatusMsg: document.getElementById("aiConfigStatusMsg"),
@@ -462,6 +470,10 @@ function loadAiConfig() {
     const raw = localStorage.getItem(STORAGE_KEYS.aiConfig);
     if (raw) {
       state.aiConfig = { ...state.aiConfig, ...JSON.parse(raw) };
+      if (!state.aiConfig.model || DEPRECATED_GEMINI_MODELS.has(state.aiConfig.model)) {
+        state.aiConfig.model = DEFAULT_GEMINI_MODEL;
+        saveAiConfig();
+      }
     }
   } catch (_) {}
 }
@@ -1386,7 +1398,7 @@ function buildAiSystemInstruction(allByUser) {
 
 async function callGeminiAPI(allByUser, conversationMessages) {
   const apiKey = (state.aiConfig.apiKey || "").trim();
-  const model = state.aiConfig.model || "gemini-2.5-flash";
+  const model = state.aiConfig.model || DEFAULT_GEMINI_MODEL;
   if (!apiKey) {
     throw new Error("尚未設定 Gemini API Key，請先到右上角 ⚙️ 設定中填入。");
   }
@@ -1611,6 +1623,58 @@ async function copyTextToClipboard(text, successMsg) {
   }
 }
 
+async function fetchAvailableGeminiModels(apiKey) {
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error?.message || `HTTP ${res.status}`);
+  }
+  const models = (data.models || [])
+    .filter(
+      (m) =>
+        m.name &&
+        m.name.startsWith("models/gemini-") &&
+        Array.isArray(m.supportedGenerationMethods) &&
+        m.supportedGenerationMethods.includes("generateContent")
+    )
+    .map((m) => ({
+      id: m.name.replace(/^models\//, ""),
+      displayName: m.displayName || m.name.replace(/^models\//, ""),
+    }))
+    .filter((m) => !DEPRECATED_GEMINI_MODELS.has(m.id));
+  return models;
+}
+
+function populateGeminiModelSelect(models, preferredId) {
+  if (!models || models.length === 0) return;
+  const current = preferredId || els.geminiModel.value || DEFAULT_GEMINI_MODEL;
+  els.geminiModel.innerHTML = models
+    .map(
+      (m) =>
+        `<option value="${escapeHtml(m.id)}" ${m.id === current ? "selected" : ""}>${escapeHtml(m.id)}</option>`
+    )
+    .join("");
+  if (models.some((m) => m.id === current)) {
+    els.geminiModel.value = current;
+  } else if (models.some((m) => m.id === DEFAULT_GEMINI_MODEL)) {
+    els.geminiModel.value = DEFAULT_GEMINI_MODEL;
+  }
+}
+
+function ensureModelOptionExists(modelId) {
+  if (!modelId) return;
+  const exists = Array.from(els.geminiModel.options).some((o) => o.value === modelId);
+  if (!exists) {
+    const opt = document.createElement("option");
+    opt.value = modelId;
+    opt.textContent = modelId;
+    els.geminiModel.appendChild(opt);
+  }
+  els.geminiModel.value = modelId;
+}
+
 function buildPairingUrl() {
   const owner = els.ghOwner.value.trim() || state.config.owner;
   const repo = els.ghRepo.value.trim() || state.config.repo;
@@ -1624,7 +1688,7 @@ function buildPairingUrl() {
   const payload = { o: owner, r: repo, b: branch, t: token, u: pairUser };
 
   const geminiKey = els.geminiApiKey.value.trim() || state.aiConfig.apiKey;
-  const geminiModel = els.geminiModel.value || state.aiConfig.model || "gemini-2.5-flash";
+  const geminiModel = els.geminiModel.value || state.aiConfig.model || DEFAULT_GEMINI_MODEL;
   if (els.pairIncludeGemini.checked && geminiKey) {
     payload.g = geminiKey;
     payload.m = geminiModel;
@@ -1681,9 +1745,13 @@ function tryApplyPairingFromHash() {
     }
 
     if (data.g) {
+      const pairedModel =
+        data.m && !DEPRECATED_GEMINI_MODELS.has(String(data.m))
+          ? String(data.m)
+          : DEFAULT_GEMINI_MODEL;
       state.aiConfig = {
         apiKey: String(data.g),
-        model: String(data.m || "gemini-2.5-flash"),
+        model: pairedModel,
       };
       saveAiConfig();
     }
@@ -1715,7 +1783,7 @@ function openSettingsModal() {
 
   els.geminiApiKey.value = state.aiConfig.apiKey || "";
   els.geminiApiKey.type = "password";
-  els.geminiModel.value = state.aiConfig.model || "gemini-2.5-flash";
+  ensureModelOptionExists(state.aiConfig.model || DEFAULT_GEMINI_MODEL);
   els.aiConfigStatusMsg.textContent = "";
   els.aiConfigStatusMsg.className = "status-msg";
 
@@ -2038,9 +2106,29 @@ function bindEvents() {
   els.hideQrBtn.addEventListener("click", hideQrPreview);
 
   // Gemini AI 設定與互動
+  els.refreshModelsBtn.addEventListener("click", async () => {
+    const apiKey = els.geminiApiKey.value.trim() || state.aiConfig.apiKey;
+    if (!apiKey) {
+      els.aiConfigStatusMsg.className = "status-msg error";
+      els.aiConfigStatusMsg.textContent = "請先填入 Gemini API Key 才能讀取可用模型列表。";
+      return;
+    }
+    els.aiConfigStatusMsg.className = "status-msg";
+    els.aiConfigStatusMsg.textContent = "讀取可用模型列表中...";
+    try {
+      const models = await fetchAvailableGeminiModels(apiKey);
+      populateGeminiModelSelect(models, els.geminiModel.value);
+      els.aiConfigStatusMsg.className = "status-msg ok";
+      els.aiConfigStatusMsg.textContent = `已更新可用模型（共 ${models.length} 個），請按「儲存 AI 設定」套用。`;
+    } catch (err) {
+      els.aiConfigStatusMsg.className = "status-msg error";
+      els.aiConfigStatusMsg.textContent = `讀取模型失敗：${err.message}`;
+    }
+  });
+
   els.saveAiConfigBtn.addEventListener("click", () => {
     const apiKey = els.geminiApiKey.value.trim();
-    const model = els.geminiModel.value || "gemini-2.5-flash";
+    const model = els.geminiModel.value || DEFAULT_GEMINI_MODEL;
     state.aiConfig = { apiKey, model };
     saveAiConfig();
     els.aiConfigStatusMsg.className = "status-msg ok";

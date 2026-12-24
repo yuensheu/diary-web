@@ -1335,7 +1335,8 @@ select {
   gap: 5px;
 }
 
-.secret-input-wrap .text-input {
+.secret-input-wrap .text-input,
+.secret-input-wrap .select-input {
   flex: 1;
   min-width: 0;
 }
