@@ -293,7 +293,7 @@ const state = {
   dirty: false,
   loading: false,
   autoSaveTimer: null,
-  flipCleanupTimer: null,
+  flipRafId: null,
 };
 
 // ---------- DOM 參照 ----------
@@ -748,10 +748,128 @@ function createFlipSheetElement(snapshot, extraClass) {
 }
 
 function clearPageFlip() {
-  clearTimeout(state.flipCleanupTimer);
-  state.flipCleanupTimer = null;
+  if (state.flipRafId !== null) {
+    cancelAnimationFrame(state.flipRafId);
+    state.flipRafId = null;
+  }
   els.paperFlipLayer.innerHTML = "";
-  els.paperSheet.classList.remove("revealing");
+}
+
+// 半平面多邊形裁切（Sutherland–Hodgman）：計算摺線兩側的精確紙張形狀
+function clipHalfPlane(poly, mx, my, nx, ny, keepNegative) {
+  const out = [];
+  const sign = keepNegative ? -1 : 1;
+  const len = poly.length;
+  for (let i = 0; i < len; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % len];
+    const da = ((a[0] - mx) * nx + (a[1] - my) * ny) * sign;
+    const db = ((b[0] - mx) * nx + (b[1] - my) * ny) * sign;
+    const inA = da >= -1e-6;
+    const inB = db >= -1e-6;
+    if (inA && inB) {
+      out.push(b);
+    } else if (inA && !inB) {
+      const ratio = da / (da - db);
+      out.push([a[0] + (b[0] - a[0]) * ratio, a[1] + (b[1] - a[1]) * ratio]);
+    } else if (!inA && inB) {
+      const ratio = da / (da - db);
+      out.push([a[0] + (b[0] - a[0]) * ratio, a[1] + (b[1] - a[1]) * ratio]);
+      out.push(b);
+    }
+  }
+  return out;
+}
+
+function reflectPolygon(poly, mx, my, nx, ny) {
+  return poly.map(([x, y]) => {
+    const d = (x - mx) * nx + (y - my) * ny;
+    return [x - 2 * d * nx, y - 2 * d * ny];
+  });
+}
+
+function toCssPolygon(poly) {
+  if (!poly || poly.length < 3) return "polygon(0 0, 0 0, 0 0)";
+  return `polygon(${poly.map(([x, y]) => `${x.toFixed(1)}px ${y.toFixed(1)}px`).join(", ")})`;
+}
+
+function toSvgPoints(poly) {
+  if (!poly || poly.length < 3) return "";
+  return poly.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+}
+
+function createCurlSvgOverlay(W, H) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "curl-svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+
+  const defs = document.createElementNS(ns, "defs");
+
+  // 限制底頁陰影在紙張圓角範圍內
+  const pageClip = document.createElementNS(ns, "clipPath");
+  pageClip.setAttribute("id", "curlPageClip");
+  const clipRect = document.createElementNS(ns, "rect");
+  clipRect.setAttribute("x", "0");
+  clipRect.setAttribute("y", "0");
+  clipRect.setAttribute("width", String(W));
+  clipRect.setAttribute("height", String(H));
+  clipRect.setAttribute("rx", "14");
+  clipRect.setAttribute("ry", "14");
+  pageClip.appendChild(clipRect);
+  defs.appendChild(pageClip);
+
+  // 紙背圓弧反光漸層（Cylinder Curl Highlight）
+  const backGrad = document.createElementNS(ns, "linearGradient");
+  backGrad.setAttribute("id", "curlBackGrad");
+  backGrad.setAttribute("gradientUnits", "userSpaceOnUse");
+  [
+    ["0%", "var(--curl-back-0)"],
+    ["14%", "var(--curl-back-1)"],
+    ["34%", "var(--curl-back-highlight)"],
+    ["62%", "var(--curl-back-2)"],
+    ["100%", "var(--curl-back-tip)"],
+  ].forEach(([offset, color]) => {
+    const stop = document.createElementNS(ns, "stop");
+    stop.setAttribute("offset", offset);
+    stop.setAttribute("stop-color", color);
+    backGrad.appendChild(stop);
+  });
+  defs.appendChild(backGrad);
+
+  // 投射到底頁上的柔焦陰影
+  const shadowGrad = document.createElementNS(ns, "linearGradient");
+  shadowGrad.setAttribute("id", "curlShadowGrad");
+  shadowGrad.setAttribute("gradientUnits", "userSpaceOnUse");
+  [
+    ["0%", "var(--curl-shadow-strong)", "1"],
+    ["42%", "var(--curl-shadow-mid)", "1"],
+    ["100%", "var(--curl-shadow-mid)", "0"],
+  ].forEach(([offset, color, opacity]) => {
+    const stop = document.createElementNS(ns, "stop");
+    stop.setAttribute("offset", offset);
+    stop.setAttribute("stop-color", color);
+    stop.setAttribute("stop-opacity", opacity);
+    shadowGrad.appendChild(stop);
+  });
+  defs.appendChild(shadowGrad);
+
+  svg.appendChild(defs);
+
+  const shadowPoly = document.createElementNS(ns, "polygon");
+  shadowPoly.setAttribute("fill", "url(#curlShadowGrad)");
+  shadowPoly.setAttribute("clip-path", "url(#curlPageClip)");
+
+  const backPoly = document.createElementNS(ns, "polygon");
+  backPoly.setAttribute("class", "curl-back-poly");
+  backPoly.setAttribute("fill", "url(#curlBackGrad)");
+  backPoly.setAttribute("stroke", "var(--curl-back-stroke)");
+  backPoly.setAttribute("stroke-width", "1");
+
+  svg.appendChild(shadowPoly);
+  svg.appendChild(backPoly);
+
+  return { svg, backGrad, shadowGrad, shadowPoly, backPoly };
 }
 
 function playPageFlip(direction, prevSnapshot, nextSnapshot) {
@@ -762,26 +880,94 @@ function playPageFlip(direction, prevSnapshot, nextSnapshot) {
 
   clearPageFlip();
 
-  if (direction === "next") {
-    const turningSheet = createFlipSheetElement(prevSnapshot, "anim-next");
-    els.paperFlipLayer.appendChild(turningSheet);
-    // 觸發底層紙頁陰影淡出
-    void els.paperSheet.offsetWidth;
-    els.paperSheet.classList.add("revealing");
+  const rect = els.paperSheet.getBoundingClientRect();
+  const W = rect.width;
+  const H = rect.height;
+  if (W < 40 || H < 40) return;
 
-    const finish = () => clearPageFlip();
-    turningSheet.addEventListener("animationend", finish, { once: true });
-    state.flipCleanupTimer = setTimeout(finish, 480);
+  // 往後翻：舊頁在上方從右下捲向左側，露出底下的真實新頁
+  // 往前翻：舊頁暫時墊底，新頁從左側捲開平滑蓋回右下角
+  let frontSheet;
+  if (direction === "next") {
+    frontSheet = createFlipSheetElement(prevSnapshot, "paper-front-curl");
+    els.paperFlipLayer.appendChild(frontSheet);
   } else {
     const underSheet = createFlipSheetElement(prevSnapshot, "paper-under-sheet");
-    const turningSheet = createFlipSheetElement(nextSnapshot, "anim-prev");
+    frontSheet = createFlipSheetElement(nextSnapshot, "paper-front-curl");
     els.paperFlipLayer.appendChild(underSheet);
-    els.paperFlipLayer.appendChild(turningSheet);
-
-    const finish = () => clearPageFlip();
-    turningSheet.addEventListener("animationend", finish, { once: true });
-    state.flipCleanupTimer = setTimeout(finish, 460);
+    els.paperFlipLayer.appendChild(frontSheet);
   }
+
+  const curlOverlay = createCurlSvgOverlay(W, H);
+  els.paperFlipLayer.appendChild(curlOverlay.svg);
+
+  const pageRect = [
+    [0, 0],
+    [W, 0],
+    [W, H],
+    [0, H],
+  ];
+
+  const duration = 520;
+  const startTime = performance.now();
+
+  function renderFrame(now) {
+    const rawT = Math.min(1, (now - startTime) / duration);
+    // 啟動瞬間俐落掀起紙角，後半段絲滑落定
+    const eased = 1 - Math.pow(1 - rawT, 1.75);
+    const p = direction === "next" ? eased : 1 - eased;
+
+    // 手指拉動右下角 (W, H) 的自然弧線軌跡
+    const px = W - p * (2.06 * W);
+    const liftArc = Math.sin(Math.PI * p) * (0.34 * H) * (1 - 0.3 * p);
+    const py = H - liftArc - 2 * Math.max(0.002, p);
+
+    const dx = W - px;
+    const dy = H - py;
+    const dist = Math.hypot(dx, dy) || 1;
+    const nx = dx / dist;
+    const ny = dy / dist;
+    const mx = (W + px) / 2;
+    const my = (H + py) / 2;
+
+    const frontPoly = clipHalfPlane(pageRect, mx, my, nx, ny, true);
+    const peeledPoly = clipHalfPlane(pageRect, mx, my, nx, ny, false);
+    const reflectedBack = reflectPolygon(peeledPoly, mx, my, nx, ny);
+
+    // 1. 動態斜切正面紙頁
+    frontSheet.style.clipPath = toCssPolygon(frontPoly);
+
+    // 2. 更新紙背圓柱弧面漸層（從摺線往捲角尖端）
+    const tipDist = dist / 2;
+    const curlRadius = Math.min(tipDist, Math.max(68, W * 0.22));
+    curlOverlay.backGrad.setAttribute("x1", mx.toFixed(1));
+    curlOverlay.backGrad.setAttribute("y1", my.toFixed(1));
+    curlOverlay.backGrad.setAttribute("x2", (mx - nx * curlRadius).toFixed(1));
+    curlOverlay.backGrad.setAttribute("y2", (my - ny * curlRadius).toFixed(1));
+
+    // 3. 更新底頁柔焦投射陰影（從摺線往揭開區域）
+    const shadowWidth = Math.min(tipDist * 0.9, 84);
+    curlOverlay.shadowGrad.setAttribute("x1", mx.toFixed(1));
+    curlOverlay.shadowGrad.setAttribute("y1", my.toFixed(1));
+    curlOverlay.shadowGrad.setAttribute("x2", (mx + nx * shadowWidth).toFixed(1));
+    curlOverlay.shadowGrad.setAttribute("y2", (my + ny * shadowWidth).toFixed(1));
+
+    curlOverlay.shadowPoly.setAttribute("points", toSvgPoints(peeledPoly));
+    curlOverlay.backPoly.setAttribute("points", toSvgPoints(reflectedBack));
+
+    // 尾聲平滑淡出避免邊緣閃動
+    const edgeFade = p > 0.88 ? Math.max(0, (1 - p) / 0.12) : 1;
+    const startFade = p < 0.04 ? p / 0.04 : 1;
+    curlOverlay.svg.style.opacity = String(Math.min(edgeFade, startFade));
+
+    if (rawT < 1) {
+      state.flipRafId = requestAnimationFrame(renderFrame);
+    } else {
+      clearPageFlip();
+    }
+  }
+
+  state.flipRafId = requestAnimationFrame(renderFrame);
 }
 
 // ---------- 選擇日期與儲存 ----------
