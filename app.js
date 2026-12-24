@@ -1,0 +1,1029 @@
+/* =========================================================
+   MyDiary — 簡約原型邏輯
+   支援：深色預設亮暗切換、任意日期寫日記、搜尋統計、本機試玩 & GitHub 同步
+   ========================================================= */
+
+const STORAGE_KEYS = {
+  theme: "mydiary_theme",
+  entries: "mydiary_local_entries_v1",
+  config: "mydiary_storage_config_v1",
+  seeded: "mydiary_seeded_v1",
+};
+
+const WEEKDAYS = ["週日", "週一", "週二", "週三", "週四", "週五", "週六"];
+
+// ---------- 日期與文字工具 ----------
+function formatDateKey(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function parseDateKey(dateStr) {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
+function todayKey() {
+  return formatDateKey(new Date());
+}
+
+function shiftDays(dateStr, delta) {
+  const d = parseDateKey(dateStr);
+  d.setDate(d.getDate() + delta);
+  return formatDateKey(d);
+}
+
+function countChars(text) {
+  return (text || "").replace(/\s+/g, "").length;
+}
+
+function utf8ToBase64(str) {
+  const bytes = new TextEncoder().encode(str);
+  let binary = "";
+  bytes.forEach((b) => {
+    binary += String.fromCharCode(b);
+  });
+  return btoa(binary);
+}
+
+function base64ToUtf8(b64) {
+  const binary = atob(b64.replace(/\n/g, ""));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+function entryToMarkdown(entry) {
+  const safeTitle = (entry.title || "").replace(/\r?\n/g, " ");
+  return [
+    "---",
+    `date: ${entry.date}`,
+    `title: ${safeTitle}`,
+    `mood: ${entry.mood || ""}`,
+    `updatedAt: ${entry.updatedAt || new Date().toISOString()}`,
+    "---",
+    "",
+    entry.content || "",
+  ].join("\n");
+}
+
+function markdownToEntry(dateStr, rawText, sha = null) {
+  const match = rawText.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+  if (!match) {
+    return {
+      date: dateStr,
+      title: "",
+      mood: "",
+      content: rawText.trim(),
+      updatedAt: "",
+      sha,
+    };
+  }
+  const metaLines = match[1].split(/\r?\n/);
+  const meta = {};
+  metaLines.forEach((line) => {
+    const idx = line.indexOf(":");
+    if (idx > 0) {
+      const k = line.slice(0, idx).trim();
+      const v = line.slice(idx + 1).trim();
+      meta[k] = v;
+    }
+  });
+  return {
+    date: meta.date || dateStr,
+    title: meta.title || "",
+    mood: meta.mood || "",
+    updatedAt: meta.updatedAt || "",
+    content: match[2].replace(/^\r?\n/, ""),
+    sha,
+  };
+}
+
+// ---------- GitHub API 封裝 ----------
+async function ghRequest(config, path, options = {}) {
+  const url = `https://api.github.com/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/${path}`;
+  const res = await fetch(url, {
+    ...options,
+    headers: {
+      Authorization: `Bearer ${config.token}`,
+      Accept: "application/vnd.github+json",
+      "Content-Type": "application/json",
+      ...(options.headers || {}),
+    },
+  });
+  if (!res.ok) {
+    let message = `GitHub API 錯誤 (${res.status})`;
+    try {
+      const err = await res.json();
+      if (err && err.message) message = `${message}: ${err.message}`;
+    } catch (_) {}
+    const error = new Error(message);
+    error.status = res.status;
+    throw error;
+  }
+  return res.status === 204 ? null : res.json();
+}
+
+async function fetchAllEntriesFromGitHub(config) {
+  const branch = config.branch || "main";
+  const entries = {};
+  try {
+    const treeData = await ghRequest(
+      config,
+      `git/trees/${encodeURIComponent(branch)}?recursive=1`
+    );
+    const mdFiles = (treeData.tree || []).filter(
+      (item) =>
+        item.type === "blob" && /^\d{4}\/\d{4}-\d{2}-\d{2}\.md$/.test(item.path)
+    );
+
+    // 並發分批讀取檔案內容
+    const batchSize = 8;
+    for (let i = 0; i < mdFiles.length; i += batchSize) {
+      const batch = mdFiles.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async (file) => {
+          const data = await ghRequest(
+            config,
+            `contents/${file.path}?ref=${encodeURIComponent(branch)}`
+          );
+          const dateStr = file.path.slice(5, 15);
+          const raw = base64ToUtf8(data.content || "");
+          entries[dateStr] = markdownToEntry(dateStr, raw, data.sha);
+        })
+      );
+    }
+  } catch (err) {
+    // 空倉庫 (404 / 409) 視為尚無日記
+    if (err.status === 404 || err.status === 409) {
+      return {};
+    }
+    throw err;
+  }
+  return entries;
+}
+
+async function saveEntryToGitHub(config, entry) {
+  const branch = config.branch || "main";
+  const year = entry.date.slice(0, 4);
+  const filePath = `${year}/${entry.date}.md`;
+  let sha = entry.sha || null;
+
+  if (!sha) {
+    try {
+      const existing = await ghRequest(
+        config,
+        `contents/${filePath}?ref=${encodeURIComponent(branch)}`
+      );
+      sha = existing.sha;
+    } catch (err) {
+      if (err.status !== 404) throw err;
+    }
+  }
+
+  const payload = {
+    message: `diary: update ${entry.date}`,
+    content: utf8ToBase64(entryToMarkdown(entry)),
+    branch,
+  };
+  if (sha) payload.sha = sha;
+
+  const result = await ghRequest(config, `contents/${filePath}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+  return result.content.sha;
+}
+
+async function deleteEntryFromGitHub(config, entry) {
+  const branch = config.branch || "main";
+  const year = entry.date.slice(0, 4);
+  const filePath = `${year}/${entry.date}.md`;
+  let sha = entry.sha;
+  if (!sha) {
+    const existing = await ghRequest(
+      config,
+      `contents/${filePath}?ref=${encodeURIComponent(branch)}`
+    );
+    sha = existing.sha;
+  }
+  await ghRequest(config, `contents/${filePath}`, {
+    method: "DELETE",
+    body: JSON.stringify({
+      message: `diary: delete ${entry.date}`,
+      sha,
+      branch,
+    }),
+  });
+}
+
+// ---------- 應用程式狀態 ----------
+const state = {
+  theme: "dark",
+  view: "write",
+  selectedDate: todayKey(),
+  calendarYear: new Date().getFullYear(),
+  calendarMonth: new Date().getMonth(), // 0-indexed
+  statsYear: new Date().getFullYear(),
+  entries: {}, // { "YYYY-MM-DD": { date, title, mood, content, updatedAt, sha? } }
+  config: {
+    mode: "local",
+    owner: "",
+    repo: "",
+    branch: "main",
+    token: "",
+  },
+  dirty: false,
+  autoSaveTimer: null,
+};
+
+// ---------- DOM 參照 ----------
+const els = {
+  html: document.documentElement,
+  sidebar: document.getElementById("sidebar"),
+  sidebarBackdrop: document.getElementById("sidebarBackdrop"),
+  mobileMenuBtn: document.getElementById("mobileMenuBtn"),
+  mobileDateTitle: document.getElementById("mobileDateTitle"),
+  themeToggle: document.getElementById("themeToggle"),
+  mobileThemeToggle: document.getElementById("mobileThemeToggle"),
+  themeIcon: document.getElementById("themeIcon"),
+  settingsBtn: document.getElementById("settingsBtn"),
+  storageBadge: document.getElementById("storageBadge"),
+  storageBadgeText: document.getElementById("storageBadgeText"),
+  navTabs: document.querySelectorAll(".nav-tab"),
+  viewWrite: document.getElementById("viewWrite"),
+  viewStats: document.getElementById("viewStats"),
+  prevMonthBtn: document.getElementById("prevMonthBtn"),
+  nextMonthBtn: document.getElementById("nextMonthBtn"),
+  calendarMonthLabel: document.getElementById("calendarMonthLabel"),
+  calendarGrid: document.getElementById("calendarGrid"),
+  todayBtn: document.getElementById("todayBtn"),
+  monthEntryCount: document.getElementById("monthEntryCount"),
+  recentList: document.getElementById("recentList"),
+  selectedDateHeading: document.getElementById("selectedDateHeading"),
+  selectedDateSub: document.getElementById("selectedDateSub"),
+  saveStatus: document.getElementById("saveStatus"),
+  deleteEntryBtn: document.getElementById("deleteEntryBtn"),
+  saveEntryBtn: document.getElementById("saveEntryBtn"),
+  entryTitle: document.getElementById("entryTitle"),
+  moodChips: document.querySelectorAll(".mood-chip"),
+  entryContent: document.getElementById("entryContent"),
+  wordCount: document.getElementById("wordCount"),
+  updatedAtText: document.getElementById("updatedAtText"),
+  statsYearSelect: document.getElementById("statsYearSelect"),
+  exportYearBtn: document.getElementById("exportYearBtn"),
+  statTotalEntries: document.getElementById("statTotalEntries"),
+  statTotalWords: document.getElementById("statTotalWords"),
+  statStreak: document.getElementById("statStreak"),
+  yearSummaryText: document.getElementById("yearSummaryText"),
+  heatmapGrid: document.getElementById("heatmapGrid"),
+  searchInput: document.getElementById("searchInput"),
+  searchCountText: document.getElementById("searchCountText"),
+  searchResults: document.getElementById("searchResults"),
+  settingsModal: document.getElementById("settingsModal"),
+  closeSettingsBtn: document.getElementById("closeSettingsBtn"),
+  modeRadios: document.querySelectorAll('input[name="storageMode"]'),
+  githubConfigFields: document.getElementById("githubConfigFields"),
+  ghOwner: document.getElementById("ghOwner"),
+  ghRepo: document.getElementById("ghRepo"),
+  ghBranch: document.getElementById("ghBranch"),
+  ghToken: document.getElementById("ghToken"),
+  connectGithubBtn: document.getElementById("connectGithubBtn"),
+  logoutGithubBtn: document.getElementById("logoutGithubBtn"),
+  githubStatusMsg: document.getElementById("githubStatusMsg"),
+  seedSampleBtn: document.getElementById("seedSampleBtn"),
+  clearLocalBtn: document.getElementById("clearLocalBtn"),
+};
+
+// ---------- 主題（預設深色） ----------
+function applyTheme(theme) {
+  state.theme = theme === "light" ? "light" : "dark";
+  els.html.setAttribute("data-theme", state.theme);
+  const icon = state.theme === "dark" ? "☀️" : "🌙";
+  els.themeIcon.textContent = icon;
+  els.mobileThemeToggle.textContent = icon;
+  localStorage.setItem(STORAGE_KEYS.theme, state.theme);
+}
+
+// ---------- 範例日記（僅供首次試玩體驗） ----------
+function createSampleEntries() {
+  const today = todayKey();
+  const d1 = shiftDays(today, -1);
+  const d3 = shiftDays(today, -3);
+  return {
+    [d3]: {
+      date: d3,
+      title: "週末去吃拉麵",
+      mood: "開心",
+      content:
+        "中午和老婆去巷口新開的拉麵店，湯頭很濃郁。晚上散步回家的路上聊了很多明年想做的事，覺得很放鬆。",
+      updatedAt: new Date(Date.now() - 86400000 * 3).toISOString(),
+    },
+    [d1]: {
+      date: d1,
+      title: "為了小事有點意見不合",
+      mood: "煩躁",
+      content:
+        "下班有點累，晚上因為家事分工的小事跟老婆小吵了一下，但冷靜十幾分鐘後有把話講開。提醒自己累的時候語氣要放慢一點。",
+      updatedAt: new Date(Date.now() - 86400000).toISOString(),
+    },
+    [today]: {
+      date: today,
+      title: "開始測試我的個人日記系統",
+      mood: "平靜",
+      content:
+        "今天在 Chrome 打開自己的 MyDiary 原型！可以點左邊日曆補寫前幾天的日記，之後也準備接上自己的 GitHub 私人倉庫。",
+      updatedAt: new Date().toISOString(),
+    },
+  };
+}
+
+// ---------- 儲存讀寫 ----------
+function loadLocalConfig() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.config);
+    if (raw) {
+      state.config = { ...state.config, ...JSON.parse(raw) };
+    }
+  } catch (_) {}
+}
+
+function saveLocalConfig() {
+  localStorage.setItem(STORAGE_KEYS.config, JSON.stringify(state.config));
+}
+
+function loadLocalEntries() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.entries);
+    if (raw) {
+      state.entries = JSON.parse(raw);
+      return;
+    }
+  } catch (_) {}
+
+  if (!localStorage.getItem(STORAGE_KEYS.seeded)) {
+    state.entries = createSampleEntries();
+    saveLocalEntries();
+    localStorage.setItem(STORAGE_KEYS.seeded, "1");
+  } else {
+    state.entries = {};
+  }
+}
+
+function saveLocalEntries() {
+  localStorage.setItem(STORAGE_KEYS.entries, JSON.stringify(state.entries));
+}
+
+function updateStorageBadge() {
+  if (state.config.mode === "github" && state.config.owner && state.config.repo) {
+    els.storageBadgeText.textContent = `GitHub · ${state.config.repo}`;
+  } else {
+    els.storageBadgeText.textContent = "本機試玩模式";
+  }
+}
+
+// ---------- 畫面渲染 ----------
+function renderCalendar() {
+  const year = state.calendarYear;
+  const month = state.calendarMonth;
+  els.calendarMonthLabel.textContent = `${year}年 ${month + 1}月`;
+
+  const firstDay = new Date(year, month, 1);
+  const startWeekday = firstDay.getDay();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const prevMonthDays = new Date(year, month, 0).getDate();
+
+  const today = todayKey();
+  const fragment = document.createDocumentFragment();
+  let monthCount = 0;
+
+  // 補上個月尾端
+  for (let i = startWeekday - 1; i >= 0; i--) {
+    const dayNum = prevMonthDays - i;
+    const d = new Date(year, month - 1, dayNum);
+    fragment.appendChild(createDayButton(formatDateKey(d), dayNum, true, today));
+  }
+
+  // 當月
+  for (let dayNum = 1; dayNum <= daysInMonth; dayNum++) {
+    const dateStr = formatDateKey(new Date(year, month, dayNum));
+    if (state.entries[dateStr]) monthCount++;
+    fragment.appendChild(createDayButton(dateStr, dayNum, false, today));
+  }
+
+  // 補下個月開頭至滿週
+  const totalCells = startWeekday + daysInMonth;
+  const trailing = (7 - (totalCells % 7)) % 7;
+  for (let dayNum = 1; dayNum <= trailing; dayNum++) {
+    const d = new Date(year, month + 1, dayNum);
+    fragment.appendChild(createDayButton(formatDateKey(d), dayNum, true, today));
+  }
+
+  els.calendarGrid.innerHTML = "";
+  els.calendarGrid.appendChild(fragment);
+  els.monthEntryCount.textContent = `本月 ${monthCount} 篇`;
+}
+
+function createDayButton(dateStr, dayNum, isOtherMonth, today) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "cal-day";
+  btn.textContent = dayNum;
+  if (isOtherMonth) btn.classList.add("other-month");
+  if (dateStr === today) btn.classList.add("today");
+  if (dateStr === state.selectedDate) btn.classList.add("selected");
+  if (state.entries[dateStr]) btn.classList.add("has-entry");
+
+  btn.addEventListener("click", () => {
+    selectDate(dateStr);
+    closeMobileSidebar();
+  });
+  return btn;
+}
+
+function renderRecentList() {
+  const sortedDates = Object.keys(state.entries).sort().reverse().slice(0, 8);
+  els.recentList.innerHTML = "";
+
+  if (sortedDates.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "muted-text";
+    empty.style.fontSize = "0.82rem";
+    empty.style.padding = "6px 4px";
+    empty.textContent = "還沒有日記，從今天開始寫吧！";
+    els.recentList.appendChild(empty);
+    return;
+  }
+
+  sortedDates.forEach((dateStr) => {
+    const entry = state.entries[dateStr];
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "recent-item";
+    if (dateStr === state.selectedDate && state.view === "write") {
+      btn.classList.add("active");
+    }
+
+    const previewTitle =
+      entry.title || (entry.content || "").split(/\r?\n/)[0].slice(0, 22) || "（無標題）";
+
+    btn.innerHTML = `
+      <div class="recent-item-date">
+        <span>${dateStr}</span>
+        <span>${entry.mood || ""}</span>
+      </div>
+      <div class="recent-item-title"></div>
+    `;
+    btn.querySelector(".recent-item-title").textContent = previewTitle;
+
+    btn.addEventListener("click", () => {
+      switchView("write");
+      selectDate(dateStr);
+      closeMobileSidebar();
+    });
+
+    li.appendChild(btn);
+    els.recentList.appendChild(li);
+  });
+}
+
+function renderEditor() {
+  const dateObj = parseDateKey(state.selectedDate);
+  const y = dateObj.getFullYear();
+  const m = dateObj.getMonth() + 1;
+  const d = dateObj.getDate();
+  const weekday = WEEKDAYS[dateObj.getDay()];
+
+  els.selectedDateHeading.textContent = `${y} 年 ${m} 月 ${d} 日`;
+  const isToday = state.selectedDate === todayKey();
+  els.selectedDateSub.textContent = isToday ? `${weekday} · 今天` : weekday;
+  els.mobileDateTitle.textContent = `${m}/${d} (${weekday})`;
+
+  const entry = state.entries[state.selectedDate];
+  els.entryTitle.value = entry ? entry.title || "" : "";
+  els.entryContent.value = entry ? entry.content || "" : "";
+
+  const activeMood = entry ? entry.mood || "" : "";
+  els.moodChips.forEach((chip) => {
+    chip.classList.toggle("active", chip.dataset.mood === activeMood);
+  });
+
+  els.deleteEntryBtn.classList.toggle("hidden", !entry);
+  updateWordCount();
+  els.updatedAtText.textContent =
+    entry && entry.updatedAt
+      ? `最後更新：${new Date(entry.updatedAt).toLocaleString("zh-TW", { hour12: false })}`
+      : "這一天還沒有記錄";
+  els.saveStatus.textContent = entry ? "已儲存" : "空白日期";
+  state.dirty = false;
+}
+
+function updateWordCount() {
+  const count = countChars(els.entryContent.value);
+  els.wordCount.textContent = `${count} 字`;
+}
+
+// ---------- 選擇日期與儲存 ----------
+function selectDate(dateStr) {
+  if (state.dirty) {
+    saveCurrentEntry();
+  }
+  state.selectedDate = dateStr;
+  const d = parseDateKey(dateStr);
+  state.calendarYear = d.getFullYear();
+  state.calendarMonth = d.getMonth();
+  renderCalendar();
+  renderRecentList();
+  renderEditor();
+}
+
+function getSelectedMood() {
+  const active = document.querySelector(".mood-chip.active");
+  return active ? active.dataset.mood : "";
+}
+
+async function saveCurrentEntry() {
+  clearTimeout(state.autoSaveTimer);
+  const title = els.entryTitle.value.trim();
+  const content = els.entryContent.value;
+  const mood = getSelectedMood();
+
+  if (!title && !content.trim() && !mood) {
+    els.saveStatus.textContent = "尚無內容";
+    state.dirty = false;
+    return;
+  }
+
+  const existing = state.entries[state.selectedDate];
+  const entry = {
+    date: state.selectedDate,
+    title,
+    mood,
+    content,
+    updatedAt: new Date().toISOString(),
+    sha: existing ? existing.sha : null,
+  };
+
+  els.saveStatus.textContent = "儲存中...";
+
+  try {
+    if (state.config.mode === "github") {
+      entry.sha = await saveEntryToGitHub(state.config, entry);
+    }
+    state.entries[state.selectedDate] = entry;
+    if (state.config.mode === "local") {
+      saveLocalEntries();
+    }
+    state.dirty = false;
+    els.saveStatus.textContent = "已儲存";
+    els.deleteEntryBtn.classList.remove("hidden");
+    els.updatedAtText.textContent = `最後更新：${new Date(entry.updatedAt).toLocaleString("zh-TW", { hour12: false })}`;
+    renderCalendar();
+    renderRecentList();
+  } catch (err) {
+    els.saveStatus.textContent = `儲存失敗：${err.message}`;
+  }
+}
+
+async function deleteCurrentEntry() {
+  const entry = state.entries[state.selectedDate];
+  if (!entry) return;
+  if (!confirm(`確定要刪除 ${state.selectedDate} 的日記嗎？`)) return;
+
+  els.saveStatus.textContent = "刪除中...";
+  try {
+    if (state.config.mode === "github") {
+      await deleteEntryFromGitHub(state.config, entry);
+    }
+    delete state.entries[state.selectedDate];
+    if (state.config.mode === "local") {
+      saveLocalEntries();
+    }
+    renderEditor();
+    renderCalendar();
+    renderRecentList();
+  } catch (err) {
+    els.saveStatus.textContent = `刪除失敗：${err.message}`;
+  }
+}
+
+function scheduleAutoSave() {
+  state.dirty = true;
+  els.saveStatus.textContent = "編輯中...";
+  updateWordCount();
+  clearTimeout(state.autoSaveTimer);
+  // 本機模式自動儲存；GitHub 模式避免太頻繁 commit，延遲 2.5 秒
+  const delay = state.config.mode === "github" ? 2500 : 800;
+  state.autoSaveTimer = setTimeout(() => {
+    saveCurrentEntry();
+  }, delay);
+}
+
+// ---------- 統計與搜尋 ----------
+function computeStreak() {
+  let streak = 0;
+  let cursor = todayKey();
+  if (!state.entries[cursor]) {
+    cursor = shiftDays(cursor, -1);
+  }
+  while (state.entries[cursor]) {
+    streak++;
+    cursor = shiftDays(cursor, -1);
+  }
+  return streak;
+}
+
+function renderStats() {
+  const dates = Object.keys(state.entries);
+  const totalWords = dates.reduce(
+    (sum, k) => sum + countChars(state.entries[k].content),
+    0
+  );
+
+  els.statTotalEntries.textContent = dates.length;
+  els.statTotalWords.textContent = totalWords.toLocaleString("zh-TW");
+  els.statStreak.textContent = `${computeStreak()} 天`;
+
+  // 年份下拉選單
+  const yearsSet = new Set([new Date().getFullYear()]);
+  dates.forEach((d) => yearsSet.add(Number(d.slice(0, 4))));
+  const years = Array.from(yearsSet).sort((a, b) => b - a);
+  if (!years.includes(state.statsYear)) state.statsYear = years[0];
+
+  els.statsYearSelect.innerHTML = years
+    .map((y) => `<option value="${y}" ${y === state.statsYear ? "selected" : ""}>${y} 年</option>`)
+    .join("");
+
+  renderHeatmap(state.statsYear);
+  renderSearchResults();
+}
+
+function renderHeatmap(year) {
+  const start = new Date(year, 0, 1);
+  const end = new Date(year, 11, 31);
+  const startOffset = start.getDay();
+
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < startOffset; i++) {
+    const spacer = document.createElement("div");
+    frag.appendChild(spacer);
+  }
+
+  let yearEntries = 0;
+  for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+    const key = formatDateKey(d);
+    const entry = state.entries[key];
+    const words = entry ? countChars(entry.content) : 0;
+    if (entry) yearEntries++;
+
+    const cell = document.createElement("button");
+    cell.type = "button";
+    cell.className = "heat-cell";
+    if (words > 0) {
+      if (words >= 300) cell.classList.add("lvl-3");
+      else if (words >= 100) cell.classList.add("lvl-2");
+      else cell.classList.add("lvl-1");
+    }
+    cell.title = entry ? `${key} · ${words} 字` : `${key} · 無記錄`;
+    cell.addEventListener("click", () => {
+      switchView("write");
+      selectDate(key);
+    });
+    frag.appendChild(cell);
+  }
+
+  els.heatmapGrid.innerHTML = "";
+  els.heatmapGrid.appendChild(frag);
+  els.yearSummaryText.textContent = `${year} 年共寫了 ${yearEntries} 天`;
+}
+
+function renderSearchResults() {
+  const q = els.searchInput.value.trim().toLowerCase();
+  const allDates = Object.keys(state.entries).sort().reverse();
+  const matches = allDates.filter((d) => {
+    if (!q) return true;
+    const e = state.entries[d];
+    return (
+      d.includes(q) ||
+      (e.title || "").toLowerCase().includes(q) ||
+      (e.content || "").toLowerCase().includes(q) ||
+      (e.mood || "").toLowerCase().includes(q)
+    );
+  });
+
+  els.searchCountText.textContent = q
+    ? `找到 ${matches.length} 篇符合「${q}」的日記`
+    : `共 ${matches.length} 篇日記`;
+
+  els.searchResults.innerHTML = "";
+  if (matches.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "muted-text";
+    empty.style.fontSize = "0.86rem";
+    empty.textContent = "沒有符合的日記。";
+    els.searchResults.appendChild(empty);
+    return;
+  }
+
+  matches.slice(0, 50).forEach((d) => {
+    const e = state.entries[d];
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "search-item";
+    btn.innerHTML = `
+      <div class="search-item-head">
+        <span>${d}</span>
+        <span>${e.mood || ""} · ${countChars(e.content)} 字</span>
+      </div>
+      <div class="search-item-title"></div>
+      <div class="search-item-snippet"></div>
+    `;
+    btn.querySelector(".search-item-title").textContent = e.title || "（無標題）";
+    btn.querySelector(".search-item-snippet").textContent = e.content || "";
+    btn.addEventListener("click", () => {
+      switchView("write");
+      selectDate(d);
+    });
+    els.searchResults.appendChild(btn);
+  });
+}
+
+function exportYearMarkdown() {
+  const yearStr = String(state.statsYear);
+  const dates = Object.keys(state.entries)
+    .filter((d) => d.startsWith(yearStr))
+    .sort();
+
+  if (dates.length === 0) {
+    alert(`${yearStr} 年目前沒有可匯出的日記。`);
+    return;
+  }
+
+  const combined = dates
+    .map((d) => {
+      const e = state.entries[d];
+      const heading = `## ${e.date}${e.title ? ` — ${e.title}` : ""}${e.mood ? ` [${e.mood}]` : ""}`;
+      return `${heading}\n\n${e.content || ""}`;
+    })
+    .join("\n\n---\n\n");
+
+  const blob = new Blob([`# ${yearStr} 年日記合輯\n\n${combined}\n`], {
+    type: "text/markdown;charset=utf-8",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `MyDiary-${yearStr}.md`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+// ---------- 視圖與彈窗 ----------
+function switchView(viewName) {
+  state.view = viewName;
+  els.navTabs.forEach((tab) => {
+    tab.classList.toggle("active", tab.dataset.view === viewName);
+  });
+  els.viewWrite.classList.toggle("active", viewName === "write");
+  els.viewStats.classList.toggle("active", viewName === "stats");
+  if (viewName === "stats") {
+    if (state.dirty) saveCurrentEntry();
+    renderStats();
+  } else {
+    renderRecentList();
+  }
+}
+
+function openSettingsModal() {
+  els.modeRadios.forEach((r) => {
+    r.checked = r.value === state.config.mode;
+  });
+  els.ghOwner.value = state.config.owner || "";
+  els.ghRepo.value = state.config.repo || "";
+  els.ghBranch.value = state.config.branch || "main";
+  els.ghToken.value = state.config.token || "";
+  els.githubConfigFields.classList.toggle("hidden", state.config.mode !== "github");
+  els.githubStatusMsg.textContent = "";
+  els.githubStatusMsg.className = "status-msg";
+  els.settingsModal.classList.remove("hidden");
+}
+
+function closeSettingsModal() {
+  els.settingsModal.classList.add("hidden");
+}
+
+function closeMobileSidebar() {
+  els.sidebar.classList.remove("open");
+  els.sidebarBackdrop.classList.add("hidden");
+}
+
+// ---------- 事件綁定 ----------
+function bindEvents() {
+  const toggleTheme = () => applyTheme(state.theme === "dark" ? "light" : "dark");
+  els.themeToggle.addEventListener("click", toggleTheme);
+  els.mobileThemeToggle.addEventListener("click", toggleTheme);
+
+  els.mobileMenuBtn.addEventListener("click", () => {
+    els.sidebar.classList.add("open");
+    els.sidebarBackdrop.classList.remove("hidden");
+  });
+  els.sidebarBackdrop.addEventListener("click", closeMobileSidebar);
+
+  els.navTabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      switchView(tab.dataset.view);
+      closeMobileSidebar();
+    });
+  });
+
+  els.prevMonthBtn.addEventListener("click", () => {
+    if (state.calendarMonth === 0) {
+      state.calendarMonth = 11;
+      state.calendarYear--;
+    } else {
+      state.calendarMonth--;
+    }
+    renderCalendar();
+  });
+
+  els.nextMonthBtn.addEventListener("click", () => {
+    if (state.calendarMonth === 11) {
+      state.calendarMonth = 0;
+      state.calendarYear++;
+    } else {
+      state.calendarMonth++;
+    }
+    renderCalendar();
+  });
+
+  els.todayBtn.addEventListener("click", () => {
+    switchView("write");
+    selectDate(todayKey());
+    closeMobileSidebar();
+  });
+
+  els.entryTitle.addEventListener("input", scheduleAutoSave);
+  els.entryContent.addEventListener("input", scheduleAutoSave);
+
+  els.moodChips.forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const wasActive = chip.classList.contains("active");
+      els.moodChips.forEach((c) => c.classList.remove("active"));
+      if (!wasActive) chip.classList.add("active");
+      scheduleAutoSave();
+    });
+  });
+
+  els.saveEntryBtn.addEventListener("click", saveCurrentEntry);
+  els.deleteEntryBtn.addEventListener("click", deleteCurrentEntry);
+
+  window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      if (state.view === "write") saveCurrentEntry();
+    }
+    if (e.key === "Escape") {
+      closeSettingsModal();
+    }
+  });
+
+  els.statsYearSelect.addEventListener("change", (e) => {
+    state.statsYear = Number(e.target.value);
+    renderHeatmap(state.statsYear);
+  });
+  els.searchInput.addEventListener("input", renderSearchResults);
+  els.exportYearBtn.addEventListener("click", exportYearMarkdown);
+
+  // 設定彈窗
+  els.settingsBtn.addEventListener("click", openSettingsModal);
+  els.storageBadge.addEventListener("click", openSettingsModal);
+  els.closeSettingsBtn.addEventListener("click", closeSettingsModal);
+  els.settingsModal.addEventListener("click", (e) => {
+    if (e.target === els.settingsModal) closeSettingsModal();
+  });
+
+  els.modeRadios.forEach((radio) => {
+    radio.addEventListener("change", () => {
+      const mode = radio.value;
+      els.githubConfigFields.classList.toggle("hidden", mode !== "github");
+      if (mode === "local") {
+        state.config.mode = "local";
+        saveLocalConfig();
+        loadLocalEntries();
+        updateStorageBadge();
+        renderCalendar();
+        renderRecentList();
+        renderEditor();
+        if (state.view === "stats") renderStats();
+      }
+    });
+  });
+
+  els.connectGithubBtn.addEventListener("click", async () => {
+    const owner = els.ghOwner.value.trim();
+    const repo = els.ghRepo.value.trim();
+    const branch = els.ghBranch.value.trim() || "main";
+    const token = els.ghToken.value.trim();
+
+    if (!owner || !repo || !token) {
+      els.githubStatusMsg.className = "status-msg error";
+      els.githubStatusMsg.textContent = "請完整填寫 Owner、Repo 與 Token。";
+      return;
+    }
+
+    els.githubStatusMsg.className = "status-msg";
+    els.githubStatusMsg.textContent = "連線並讀取日記中...";
+
+    try {
+      const nextConfig = { mode: "github", owner, repo, branch, token };
+      const remoteEntries = await fetchAllEntriesFromGitHub(nextConfig);
+      state.config = nextConfig;
+      state.entries = remoteEntries;
+      saveLocalConfig();
+      updateStorageBadge();
+      renderCalendar();
+      renderRecentList();
+      renderEditor();
+      if (state.view === "stats") renderStats();
+      els.githubStatusMsg.className = "status-msg ok";
+      els.githubStatusMsg.textContent = `連線成功！共讀取 ${Object.keys(remoteEntries).length} 篇日記。`;
+    } catch (err) {
+      els.githubStatusMsg.className = "status-msg error";
+      els.githubStatusMsg.textContent = `連線失敗：${err.message}`;
+    }
+  });
+
+  els.logoutGithubBtn.addEventListener("click", () => {
+    state.config = { mode: "local", owner: "", repo: "", branch: "main", token: "" };
+    saveLocalConfig();
+    els.ghToken.value = "";
+    loadLocalEntries();
+    updateStorageBadge();
+    renderCalendar();
+    renderRecentList();
+    renderEditor();
+    openSettingsModal();
+    els.githubStatusMsg.className = "status-msg ok";
+    els.githubStatusMsg.textContent = "已清除本機金鑰並切回本機試玩模式。";
+  });
+
+  els.seedSampleBtn.addEventListener("click", () => {
+    if (state.config.mode !== "local") {
+      alert("請先切換回「本機試玩模式」再載入範例日記。");
+      return;
+    }
+    state.entries = { ...state.entries, ...createSampleEntries() };
+    saveLocalEntries();
+    renderCalendar();
+    renderRecentList();
+    renderEditor();
+    if (state.view === "stats") renderStats();
+    closeSettingsModal();
+  });
+
+  els.clearLocalBtn.addEventListener("click", () => {
+    if (!confirm("確定要清空所有本機試玩日記嗎？")) return;
+    state.entries = {};
+    localStorage.setItem(STORAGE_KEYS.seeded, "1");
+    saveLocalEntries();
+    renderCalendar();
+    renderRecentList();
+    renderEditor();
+    if (state.view === "stats") renderStats();
+    closeSettingsModal();
+  });
+}
+
+// ---------- 初始化 ----------
+async function init() {
+  const savedTheme = localStorage.getItem(STORAGE_KEYS.theme) || "dark";
+  applyTheme(savedTheme);
+  loadLocalConfig();
+  bindEvents();
+
+  if (state.config.mode === "github" && state.config.owner && state.config.repo && state.config.token) {
+    updateStorageBadge();
+    els.saveStatus.textContent = "同步 GitHub 中...";
+    try {
+      state.entries = await fetchAllEntriesFromGitHub(state.config);
+    } catch (err) {
+      els.saveStatus.textContent = `GitHub 同步失敗：${err.message}`;
+      state.entries = {};
+    }
+  } else {
+    state.config.mode = "local";
+    loadLocalEntries();
+    updateStorageBadge();
+  }
+
+  renderCalendar();
+  renderRecentList();
+  renderEditor();
+}
+
+init();

@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MyDiary — 個人日記</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 左側邊欄 -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-header">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <h1>MyDiary</h1>
+        </div>
+        <div class="header-actions">
+          <button id="themeToggle" class="icon-btn" title="切換亮色／深色模式" aria-label="切換主題">
+            <span id="themeIcon">☀️</span>
+          </button>
+          <button id="settingsBtn" class="icon-btn" title="儲存設定與 GitHub 同步" aria-label="設定">
+            ⚙️
+          </button>
+        </div>
+      </div>
+
+      <div class="storage-pill-wrap">
+        <button id="storageBadge" class="storage-pill" title="點擊切換儲存設定">
+          <span class="status-dot"></span>
+          <span id="storageBadgeText">本機試玩模式</span>
+        </button>
+      </div>
+
+      <!-- 主導覽 -->
+      <nav class="nav-tabs" aria-label="主選單">
+        <button class="nav-tab active" data-view="write">✍️ 寫日記</button>
+        <button class="nav-tab" data-view="stats">📊 搜尋與統計</button>
+      </nav>
+
+      <!-- 迷你月曆 -->
+      <section class="calendar-card" aria-label="日曆">
+        <div class="calendar-nav">
+          <button id="prevMonthBtn" class="icon-btn sm" aria-label="上個月">‹</button>
+          <span id="calendarMonthLabel" class="calendar-month">2026年 12月</span>
+          <button id="nextMonthBtn" class="icon-btn sm" aria-label="下個月">›</button>
+        </div>
+        <div class="calendar-weekdays">
+          <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
+        </div>
+        <div id="calendarGrid" class="calendar-grid"></div>
+        <div class="calendar-footer">
+          <button id="todayBtn" class="text-btn">回到今天</button>
+          <span id="monthEntryCount" class="muted-text">本月 0 篇</span>
+        </div>
+      </section>
+
+      <!-- 最近日記列表 -->
+      <section class="recent-section">
+        <div class="section-label">最近記錄</div>
+        <ul id="recentList" class="recent-list"></ul>
+      </section>
+    </aside>
+
+    <!-- 手機版頂部列 -->
+    <header class="mobile-topbar">
+      <button id="mobileMenuBtn" class="icon-btn" aria-label="開啟選單">☰</button>
+      <span class="mobile-title" id="mobileDateTitle">MyDiary</span>
+      <button id="mobileThemeToggle" class="icon-btn" aria-label="切換主題">☀️</button>
+    </header>
+    <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
+
+    <!-- 主內容區 -->
+    <main class="main-content">
+      <!-- 寫日記視圖 -->
+      <section id="viewWrite" class="view active">
+        <div class="editor-container">
+          <div class="editor-topbar">
+            <div>
+              <div class="date-heading" id="selectedDateHeading">2026 年 12 月 24 日</div>
+              <div class="date-sub" id="selectedDateSub">週四</div>
+            </div>
+            <div class="editor-meta-actions">
+              <span id="saveStatus" class="save-status">已就緒</span>
+              <button id="deleteEntryBtn" class="ghost-danger-btn hidden" title="刪除這篇日記">刪除</button>
+              <button id="saveEntryBtn" class="primary-btn">儲存</button>
+            </div>
+          </div>
+
+          <input
+            type="text"
+            id="entryTitle"
+            class="title-input"
+            placeholder="給這一天一個標題（選填）..."
+            autocomplete="off"
+          />
+
+          <div class="mood-bar" role="group" aria-label="今日心情">
+            <span class="mood-label">心情</span>
+            <button type="button" class="mood-chip" data-mood="開心">😊 開心</button>
+            <button type="button" class="mood-chip" data-mood="平靜">😌 平靜</button>
+            <button type="button" class="mood-chip" data-mood="疲累">😮‍💨 疲累</button>
+            <button type="button" class="mood-chip" data-mood="煩躁">😤 煩躁</button>
+            <button type="button" class="mood-chip" data-mood="低落">😢 低落</button>
+          </div>
+
+          <textarea
+            id="entryContent"
+            class="diary-textarea"
+            placeholder="寫下今天發生的事、想法，或是前幾天補記的回憶..."
+          ></textarea>
+
+          <div class="editor-footer">
+            <span id="wordCount" class="muted-text">0 字</span>
+            <span id="updatedAtText" class="muted-text">尚未儲存</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 搜尋與統計視圖 -->
+      <section id="viewStats" class="view">
+        <div class="stats-container">
+          <div class="stats-header">
+            <h2>搜尋與統計</h2>
+            <div class="stats-header-actions">
+              <select id="statsYearSelect" class="select-input" aria-label="選擇年份"></select>
+              <button id="exportYearBtn" class="secondary-btn">匯出該年日記 (.md)</button>
+            </div>
+          </div>
+
+          <div class="stat-cards">
+            <div class="stat-card">
+              <div class="stat-label">累積篇數</div>
+              <div class="stat-value" id="statTotalEntries">0</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">累積字數</div>
+              <div class="stat-value" id="statTotalWords">0</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">目前連續天數</div>
+              <div class="stat-value" id="statStreak">0 天</div>
+            </div>
+          </div>
+
+          <!-- 年度熱力圖 -->
+          <div class="panel-card">
+            <div class="panel-head">
+              <h3>年度寫作紀錄</h3>
+              <span id="yearSummaryText" class="muted-text"></span>
+            </div>
+            <div id="heatmapGrid" class="heatmap-grid" aria-label="年度寫作熱力圖"></div>
+          </div>
+
+          <!-- 關鍵字搜尋 -->
+          <div class="panel-card">
+            <div class="panel-head">
+              <h3>搜尋日記</h3>
+              <span id="searchCountText" class="muted-text">輸入關鍵字即時篩選</span>
+            </div>
+            <input
+              type="search"
+              id="searchInput"
+              class="text-input"
+              placeholder="搜尋標題、內容或心情（例如：老婆、拉麵、加班）..."
+            />
+            <div id="searchResults" class="search-results"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 設定彈窗 -->
+  <div id="settingsModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="settingsTitle">儲存與同步設定</h2>
+        <button id="closeSettingsBtn" class="icon-btn" aria-label="關閉">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="form-group">
+          <label class="field-label">儲存模式</label>
+          <div class="mode-switch">
+            <label class="radio-card">
+              <input type="radio" name="storageMode" value="local" checked />
+              <div>
+                <strong>本機試玩模式</strong>
+                <p>暫存在目前 Chrome 瀏覽器內，免設定即可體驗。</p>
+              </div>
+            </label>
+            <label class="radio-card">
+              <input type="radio" name="storageMode" value="github" />
+              <div>
+                <strong>GitHub 私人倉庫</strong>
+                <p>讀寫你自己的 Private Repo（<code>YYYY/YYYY-MM-DD.md</code>），跨電腦／手機同步。</p>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <div id="githubConfigFields" class="github-fields hidden">
+          <div class="form-row">
+            <div class="form-group">
+              <label class="field-label" for="ghOwner">GitHub 帳號 (Owner)</label>
+              <input id="ghOwner" class="text-input" type="text" placeholder="例如：your-username" />
+            </div>
+            <div class="form-group">
+              <label class="field-label" for="ghRepo">私人倉庫名稱 (Repo)</label>
+              <input id="ghRepo" class="text-input" type="text" placeholder="例如：my-diary-data" />
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label class="field-label" for="ghBranch">分支 (Branch)</label>
+              <input id="ghBranch" class="text-input" type="text" value="main" placeholder="main" />
+            </div>
+            <div class="form-group">
+              <label class="field-label" for="ghToken">Fine-grained Token</label>
+              <input id="ghToken" class="text-input" type="password" placeholder="github_pat_..." />
+            </div>
+          </div>
+          <p class="hint-text">
+            金鑰僅儲存在這台瀏覽器本機，直接連線 GitHub API，不經過任何第三方伺服器。
+          </p>
+          <div class="inline-actions">
+            <button id="connectGithubBtn" class="primary-btn" type="button">連線並同步</button>
+            <button id="logoutGithubBtn" class="ghost-danger-btn" type="button">清除本機金鑰</button>
+          </div>
+          <div id="githubStatusMsg" class="status-msg"></div>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="form-group">
+          <label class="field-label">本機試玩工具</label>
+          <div class="inline-actions">
+            <button id="seedSampleBtn" class="secondary-btn" type="button">載入範例日記</button>
+            <button id="clearLocalBtn" class="ghost-danger-btn" type="button">清空本機資料</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
