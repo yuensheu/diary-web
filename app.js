@@ -771,11 +771,10 @@ async function deleteCurrentEntry() {
 
 function scheduleAutoSave() {
   state.dirty = true;
-  els.saveStatus.textContent = "編輯中...";
+  els.saveStatus.textContent = "未儲存（停筆 10 秒後自動儲存）";
   updateWordCount();
   clearTimeout(state.autoSaveTimer);
-  // 本機模式自動儲存；GitHub 模式避免太頻繁 commit，延遲 2.5 秒
-  const delay = state.config.mode === "github" ? 2500 : 800;
+  const delay = 10000;
   state.autoSaveTimer = setTimeout(() => {
     saveCurrentEntry();
   }, delay);
@@ -1055,6 +1054,13 @@ function bindEvents() {
 
   els.saveEntryBtn.addEventListener("click", saveCurrentEntry);
   els.deleteEntryBtn.addEventListener("click", deleteCurrentEntry);
+
+  window.addEventListener("beforeunload", (e) => {
+    if (state.dirty) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
 
   window.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
