@@ -293,6 +293,7 @@ const state = {
   dirty: false,
   loading: false,
   autoSaveTimer: null,
+  flipCleanupTimer: null,
 };
 
 // ---------- DOM 參照 ----------
@@ -313,6 +314,8 @@ const els = {
   navTabs: document.querySelectorAll(".nav-tab"),
   viewWrite: document.getElementById("viewWrite"),
   viewStats: document.getElementById("viewStats"),
+  paperSheet: document.getElementById("paperSheet"),
+  paperFlipLayer: document.getElementById("paperFlipLayer"),
   prevMonthBtn: document.getElementById("prevMonthBtn"),
   nextMonthBtn: document.getElementById("nextMonthBtn"),
   calendarYearSelect: document.getElementById("calendarYearSelect"),
@@ -686,8 +689,115 @@ function updateWordCount() {
   els.wordCount.textContent = `${count} 字`;
 }
 
+// ---------- 3D 筆記本翻頁動畫 ----------
+function buildPaperSnapshotData() {
+  return {
+    heading: els.selectedDateHeading.textContent || "",
+    sub: els.selectedDateSub.textContent || "",
+    content: els.entryContent.value || "",
+    placeholder: els.entryContent.placeholder || "",
+    wordCount: els.wordCount.textContent || "",
+    updatedAt: els.updatedAtText.textContent || "",
+    scrollTop: els.entryContent.scrollTop || 0,
+  };
+}
+
+function createFlipSheetElement(snapshot, extraClass) {
+  const sheet = document.createElement("div");
+  sheet.className = `paper-flip-sheet ${extraClass}`;
+
+  const topbar = document.createElement("div");
+  topbar.className = "flip-topbar";
+
+  const heading = document.createElement("div");
+  heading.className = "date-heading";
+  heading.textContent = snapshot.heading;
+
+  const sub = document.createElement("div");
+  sub.className = "date-sub";
+  sub.textContent = snapshot.sub;
+
+  topbar.appendChild(heading);
+  topbar.appendChild(sub);
+
+  const body = document.createElement("div");
+  body.className = snapshot.content ? "flip-body" : "flip-body empty";
+  body.textContent = snapshot.content || snapshot.placeholder;
+
+  const footer = document.createElement("div");
+  footer.className = "flip-footer";
+
+  const wc = document.createElement("span");
+  wc.textContent = snapshot.wordCount;
+  const upd = document.createElement("span");
+  upd.textContent = snapshot.updatedAt;
+  footer.appendChild(wc);
+  footer.appendChild(upd);
+
+  sheet.appendChild(topbar);
+  sheet.appendChild(body);
+  sheet.appendChild(footer);
+
+  if (snapshot.scrollTop) {
+    requestAnimationFrame(() => {
+      body.scrollTop = snapshot.scrollTop;
+    });
+  }
+
+  return sheet;
+}
+
+function clearPageFlip() {
+  clearTimeout(state.flipCleanupTimer);
+  state.flipCleanupTimer = null;
+  els.paperFlipLayer.innerHTML = "";
+  els.paperSheet.classList.remove("revealing");
+}
+
+function playPageFlip(direction, prevSnapshot, nextSnapshot) {
+  if (!direction) return;
+  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    return;
+  }
+
+  clearPageFlip();
+
+  if (direction === "next") {
+    const turningSheet = createFlipSheetElement(prevSnapshot, "anim-next");
+    els.paperFlipLayer.appendChild(turningSheet);
+    // 觸發底層紙頁陰影淡出
+    void els.paperSheet.offsetWidth;
+    els.paperSheet.classList.add("revealing");
+
+    const finish = () => clearPageFlip();
+    turningSheet.addEventListener("animationend", finish, { once: true });
+    state.flipCleanupTimer = setTimeout(finish, 480);
+  } else {
+    const underSheet = createFlipSheetElement(prevSnapshot, "paper-under-sheet");
+    const turningSheet = createFlipSheetElement(nextSnapshot, "anim-prev");
+    els.paperFlipLayer.appendChild(underSheet);
+    els.paperFlipLayer.appendChild(turningSheet);
+
+    const finish = () => clearPageFlip();
+    turningSheet.addEventListener("animationend", finish, { once: true });
+    state.flipCleanupTimer = setTimeout(finish, 460);
+  }
+}
+
 // ---------- 選擇日期與儲存 ----------
-function selectDate(dateStr) {
+function selectDate(dateStr, options = {}) {
+  const prevDate = state.selectedDate;
+  const shouldAnimate =
+    options.animate !== false &&
+    state.view === "write" &&
+    dateStr !== prevDate;
+  const direction = shouldAnimate
+    ? dateStr > prevDate
+      ? "next"
+      : "prev"
+    : null;
+  const prevSnapshot = direction ? buildPaperSnapshotData() : null;
+
   if (state.dirty) {
     saveCurrentEntry();
   }
@@ -698,6 +808,11 @@ function selectDate(dateStr) {
   renderCalendar();
   renderRecentList();
   renderEditor();
+
+  if (direction && prevSnapshot) {
+    const nextSnapshot = buildPaperSnapshotData();
+    playPageFlip(direction, prevSnapshot, nextSnapshot);
+  }
 }
 
 async function saveCurrentEntry() {
@@ -935,6 +1050,7 @@ function exportYearMarkdown() {
 
 // ---------- 視圖與彈窗 ----------
 function switchView(viewName) {
+  clearPageFlip();
   state.view = viewName;
   els.navTabs.forEach((tab) => {
     tab.classList.toggle("active", tab.dataset.view === viewName);

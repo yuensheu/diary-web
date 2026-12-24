@@ -31,7 +31,9 @@
   --paper-bg: #1c1b18;
   --paper-border: #312e28;
   --paper-rule: rgba(235, 224, 206, 0.13);
-  --paper-shadow: 0 14px 36px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 248, 232, 0.045);
+  --paper-shadow: 0 14px 36px rgba(0, 0, 0, 0.45), inset 14px 0 22px -14px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 248, 232, 0.045);
+  --flip-sheen-light: rgba(255, 244, 224, 0.08);
+  --flip-sheen-dark: rgba(0, 0, 0, 0.42);
   --noise-opacity-bg: 0.045;
   --noise-opacity-paper: 0.06;
 }
@@ -59,7 +61,9 @@
   --paper-bg: #faf6ec;
   --paper-border: #dfd6c4;
   --paper-rule: rgba(124, 98, 68, 0.19);
-  --paper-shadow: 0 10px 28px rgba(74, 57, 36, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --paper-shadow: 0 10px 28px rgba(74, 57, 36, 0.09), inset 14px 0 22px -14px rgba(92, 68, 40, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --flip-sheen-light: rgba(255, 255, 255, 0.45);
+  --flip-sheen-dark: rgba(74, 54, 30, 0.2);
   --noise-opacity-bg: 0.055;
   --noise-opacity-paper: 0.07;
 }
@@ -502,10 +506,17 @@ select {
   display: block;
 }
 
-/* 編輯器與紙張感卡片 */
-.editor-container {
+/* 編輯器與紙張感卡片 + 3D 翻頁舞台 */
+.paper-stage {
   max-width: 800px;
   margin: 0 auto;
+  position: relative;
+  perspective: 1900px;
+  perspective-origin: 35% 50%;
+}
+
+.editor-container {
+  width: 100%;
   display: flex;
   flex-direction: column;
   min-height: calc(100vh - 56px);
@@ -532,9 +543,223 @@ select {
   z-index: 0;
 }
 
+.paper-sheet::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, var(--flip-sheen-dark) 0%, transparent 48%);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.paper-sheet.revealing::after {
+  animation: pageRevealShadow 420ms ease-out forwards;
+}
+
 .paper-sheet > * {
   position: relative;
   z-index: 1;
+}
+
+.paper-flip-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
+  transform-style: preserve-3d;
+}
+
+.paper-flip-sheet {
+  position: absolute;
+  inset: 0;
+  border-radius: 14px;
+  background: var(--paper-bg);
+  border: 1px solid var(--paper-border);
+  box-shadow: var(--paper-shadow);
+  padding: 26px 32px 20px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transform-origin: left center;
+  backface-visibility: hidden;
+  will-change: transform, opacity;
+}
+
+.paper-flip-sheet::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: var(--paper-noise);
+  background-repeat: repeat;
+  opacity: var(--noise-opacity-paper);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.paper-flip-sheet::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+  opacity: 0;
+}
+
+.paper-flip-sheet > * {
+  position: relative;
+  z-index: 1;
+}
+
+.paper-flip-sheet.paper-under-sheet {
+  z-index: 1;
+}
+
+.paper-flip-sheet.anim-next {
+  z-index: 2;
+  animation: pageFlipNext 420ms cubic-bezier(0.25, 0.84, 0.34, 1) forwards;
+}
+
+.paper-flip-sheet.anim-next::after {
+  background: linear-gradient(
+    90deg,
+    var(--flip-sheen-dark) 0%,
+    transparent 24%,
+    var(--flip-sheen-light) 64%,
+    var(--flip-sheen-dark) 100%
+  );
+  animation: pageSheenNext 420ms ease-out forwards;
+}
+
+.paper-flip-sheet.anim-prev {
+  z-index: 2;
+  animation: pageFlipPrev 400ms cubic-bezier(0.22, 0.88, 0.34, 1) forwards;
+}
+
+.paper-flip-sheet.anim-prev::after {
+  background: linear-gradient(
+    90deg,
+    var(--flip-sheen-dark) 0%,
+    transparent 28%,
+    var(--flip-sheen-light) 66%,
+    var(--flip-sheen-dark) 100%
+  );
+  animation: pageSheenPrev 400ms ease-out forwards;
+}
+
+.flip-topbar {
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--paper-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.flip-body {
+  flex: 1;
+  margin-top: 8px;
+  background-color: transparent;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent calc(var(--line-step) - 1px),
+    var(--paper-rule) calc(var(--line-step) - 1px),
+    var(--paper-rule) var(--line-step)
+  );
+  background-size: 100% var(--line-step);
+  background-position: 0 18px;
+  background-attachment: local;
+  padding: 18px 6px 24px;
+  font-family: var(--font-handwriting);
+  font-size: 1.12rem;
+  line-height: var(--line-step);
+  letter-spacing: 0.025em;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: hidden;
+  color: var(--text);
+}
+
+.flip-body.empty {
+  color: var(--text-muted);
+  opacity: 0.62;
+}
+
+.flip-footer {
+  display: flex;
+  justify-content: space-between;
+  padding-top: 12px;
+  margin-top: 8px;
+  border-top: 1px solid var(--paper-border);
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+@keyframes pageFlipNext {
+  0% {
+    transform: rotateY(0deg);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+    opacity: 1;
+  }
+  55% {
+    transform: rotateY(-58deg);
+    box-shadow: 28px 12px 46px rgba(0, 0, 0, 0.42);
+    opacity: 1;
+  }
+  88% {
+    transform: rotateY(-95deg);
+    box-shadow: 10px 6px 22px rgba(0, 0, 0, 0.25);
+    opacity: 0.72;
+  }
+  100% {
+    transform: rotateY(-108deg);
+    box-shadow: none;
+    opacity: 0;
+  }
+}
+
+@keyframes pageFlipPrev {
+  0% {
+    transform: rotateY(-102deg);
+    box-shadow: 12px 8px 26px rgba(0, 0, 0, 0.3);
+    opacity: 0.3;
+  }
+  35% {
+    transform: rotateY(-52deg);
+    box-shadow: 28px 12px 46px rgba(0, 0, 0, 0.4);
+    opacity: 1;
+  }
+  100% {
+    transform: rotateY(0deg);
+    box-shadow: var(--paper-shadow);
+    opacity: 1;
+  }
+}
+
+@keyframes pageSheenNext {
+  0% { opacity: 0; }
+  38% { opacity: 0.95; }
+  100% { opacity: 0.35; }
+}
+
+@keyframes pageSheenPrev {
+  0% { opacity: 0.85; }
+  55% { opacity: 0.75; }
+  100% { opacity: 0; }
+}
+
+@keyframes pageRevealShadow {
+  0% { opacity: 0.85; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .paper-flip-layer {
+    display: none;
+  }
+  .paper-sheet.revealing::after {
+    animation: none;
+  }
 }
 
 .editor-topbar {
@@ -1028,7 +1253,8 @@ select {
     padding: 14px 12px;
   }
 
-  .paper-sheet {
+  .paper-sheet,
+  .paper-flip-sheet {
     padding: 18px 18px 16px;
     border-radius: 12px;
   }

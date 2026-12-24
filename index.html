@@ -91,35 +91,38 @@
     <main class="main-content">
       <!-- 寫日記視圖 -->
       <section id="viewWrite" class="view active">
-        <div class="editor-container paper-sheet">
-          <div class="editor-topbar">
-            <div class="date-block">
-              <div class="date-heading" id="selectedDateHeading">2026 年 12 月 24 日</div>
-              <div class="date-sub-row">
-                <div class="date-sub" id="selectedDateSub">週四</div>
-                <div class="day-nav-group" role="group" aria-label="切換日期">
-                  <button id="prevDayBtn" type="button" class="day-nav-btn" title="前一天 (Alt + ←)">‹ 前一天</button>
-                  <button id="nextDayBtn" type="button" class="day-nav-btn" title="下一天 (Alt + →)">下一天 ›</button>
+        <div class="paper-stage" id="paperStage">
+          <div class="editor-container paper-sheet" id="paperSheet">
+            <div class="editor-topbar">
+              <div class="date-block">
+                <div class="date-heading" id="selectedDateHeading">2026 年 12 月 24 日</div>
+                <div class="date-sub-row">
+                  <div class="date-sub" id="selectedDateSub">週四</div>
+                  <div class="day-nav-group" role="group" aria-label="切換日期">
+                    <button id="prevDayBtn" type="button" class="day-nav-btn" title="前一天 (Alt + ←)">‹ 前一天</button>
+                    <button id="nextDayBtn" type="button" class="day-nav-btn" title="下一天 (Alt + →)">下一天 ›</button>
+                  </div>
                 </div>
               </div>
+              <div class="editor-meta-actions">
+                <span id="saveStatus" class="save-status">已就緒</span>
+                <button id="deleteEntryBtn" class="ghost-danger-btn hidden" title="刪除這篇日記">刪除</button>
+                <button id="saveEntryBtn" class="primary-btn">儲存</button>
+              </div>
             </div>
-            <div class="editor-meta-actions">
-              <span id="saveStatus" class="save-status">已就緒</span>
-              <button id="deleteEntryBtn" class="ghost-danger-btn hidden" title="刪除這篇日記">刪除</button>
-              <button id="saveEntryBtn" class="primary-btn">儲存</button>
+
+            <textarea
+              id="entryContent"
+              class="diary-textarea"
+              placeholder="寫下今天發生的事、想法，或是前幾天補記的回憶..."
+            ></textarea>
+
+            <div class="editor-footer">
+              <span id="wordCount" class="muted-text">0 字</span>
+              <span id="updatedAtText" class="muted-text">尚未儲存</span>
             </div>
           </div>
-
-          <textarea
-            id="entryContent"
-            class="diary-textarea"
-            placeholder="寫下今天發生的事、想法，或是前幾天補記的回憶..."
-          ></textarea>
-
-          <div class="editor-footer">
-            <span id="wordCount" class="muted-text">0 字</span>
-            <span id="updatedAtText" class="muted-text">尚未儲存</span>
-          </div>
+          <div class="paper-flip-layer" id="paperFlipLayer" aria-hidden="true"></div>
         </div>
       </section>
 
