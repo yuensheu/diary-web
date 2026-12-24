@@ -11,6 +11,7 @@
 - **純粹無干擾寫作區**：無多餘標題與心情欄位，打開就直接寫
 - **最近記錄與搜尋統計**：累積篇數／字數、連續寫作天數、年度寫作熱力圖、關鍵字即時搜尋、一鍵匯出年度日記（`.md`）
 - **多使用者切換（`yuen` / `yayun`）**：同一個 `diary-private` 倉庫依使用者分資料夾儲存（`yuen/YYYY/YYYY-MM-DD.md`、`yayun/YYYY/YYYY-MM-DD.md`），並自動將早期根目錄的 `YYYY/YYYY-MM-DD.md` 歸屬給 `yuen`
+- **內建 Gemini AI 日記問答**：切換到 `✨ AI 問答` 分頁，在 ⚙️ 設定填入自己的 Gemini API Key，即可直接用自然語言提問（自動讀取 `yuen` 與 `yayun` 所有日記，依提問指定的對象與時間區間分析統計，回答中的日期可直接點擊跳回原日記）
 - **雙儲存模式**：
   - **本機試玩模式（預設）**：暫存在 Chrome 瀏覽器內，內建 3 篇範例日記供體驗
   - **GitHub 私人倉庫模式**：點右上角 ⚙️ 設定，填入你的 GitHub 帳號、Private Repo 名稱與 Fine-grained Token（需勾選該倉庫的 `Contents: Read and write` 權限），日記會依目前使用者自動存進對應資料夾

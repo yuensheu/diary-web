@@ -46,8 +46,9 @@
 
       <!-- 主導覽 -->
       <nav class="nav-tabs" aria-label="主選單">
-        <button class="nav-tab active" data-view="write">✍️ 寫日記</button>
-        <button class="nav-tab" data-view="stats">📊 搜尋與統計</button>
+        <button class="nav-tab active" data-view="write">✍️ 日記</button>
+        <button class="nav-tab" data-view="stats">📊 統計</button>
+        <button class="nav-tab" data-view="ai">✨ AI 問答</button>
       </nav>
 
       <!-- 迷你月曆 -->
@@ -177,6 +178,39 @@
           </div>
         </div>
       </section>
+
+      <!-- AI 問答視圖 -->
+      <section id="viewAi" class="view">
+        <div class="ai-container">
+          <div class="ai-header">
+            <div>
+              <h2>✨ AI 日記問答</h2>
+              <div id="aiCorpusInfo" class="muted-text ai-sub">直接輸入問題並說明對象與時間區間</div>
+            </div>
+            <div class="ai-header-actions">
+              <button id="aiRefreshBtn" type="button" class="secondary-btn" title="重新讀取所有使用者的最新日記">🔄 更新日記庫</button>
+              <button id="aiClearBtn" type="button" class="secondary-btn">清空對話</button>
+            </div>
+          </div>
+
+          <div id="aiNoKeyBanner" class="ai-banner hidden">
+            <span>尚未設定 Gemini API Key，請先填入你的金鑰即可開始提問。</span>
+            <button id="aiOpenSettingsBtn" type="button" class="primary-btn">前往設定</button>
+          </div>
+
+          <div id="aiMessages" class="ai-messages" aria-live="polite"></div>
+
+          <form id="aiForm" class="ai-input-bar">
+            <textarea
+              id="aiInput"
+              class="ai-textarea"
+              rows="2"
+              placeholder="直接問任何問題，請說明對象與時間（例如：2026年 yuen 和 yayun 吵架幾次？Enter 送出，Shift+Enter 換行）"
+            ></textarea>
+            <button id="aiSendBtn" type="submit" class="primary-btn ai-send-btn">送出</button>
+          </form>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -239,6 +273,36 @@
             <button id="logoutGithubBtn" class="ghost-danger-btn" type="button">清除本機金鑰</button>
           </div>
           <div id="githubStatusMsg" class="status-msg"></div>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="form-group">
+          <label class="field-label">Gemini AI 問答設定</label>
+          <div class="github-fields">
+            <div class="form-row">
+              <div class="form-group">
+                <label class="field-label" for="geminiApiKey">Gemini API Key</label>
+                <input id="geminiApiKey" class="text-input" type="password" placeholder="AIza..." />
+              </div>
+              <div class="form-group">
+                <label class="field-label" for="geminiModel">模型</label>
+                <select id="geminiModel" class="select-input">
+                  <option value="gemini-2.5-flash">gemini-2.5-flash（推薦・快速省錢）</option>
+                  <option value="gemini-2.5-pro">gemini-2.5-pro（深度推理）</option>
+                  <option value="gemini-2.0-flash">gemini-2.0-flash（備用輕量）</option>
+                </select>
+              </div>
+            </div>
+            <p class="hint-text">
+              金鑰僅存在這台瀏覽器本機，直接呼叫 Google Gemini API。建議於 Google AI Studio 啟用付費層以確保日記不用於訓練模型。
+            </p>
+            <div class="inline-actions">
+              <button id="saveAiConfigBtn" class="primary-btn" type="button">儲存 AI 設定</button>
+              <button id="clearAiConfigBtn" class="ghost-danger-btn" type="button">清除 API Key</button>
+            </div>
+            <div id="aiConfigStatusMsg" class="status-msg"></div>
+          </div>
         </div>
 
         <hr class="divider" />

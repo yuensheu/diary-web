@@ -9,6 +9,7 @@ const STORAGE_KEYS = {
   config: "mydiary_storage_config_v1",
   seeded: "mydiary_seeded_v1",
   user: "mydiary_current_user_v1",
+  aiConfig: "mydiary_ai_config_v1",
 };
 
 const USERS = [
@@ -290,6 +291,13 @@ const state = {
     branch: "main",
     token: "",
   },
+  aiConfig: {
+    apiKey: "",
+    model: "gemini-2.5-flash",
+  },
+  aiMessages: [], // { role: "user" | "model", text, isError? }
+  aiDiaryCache: null, // { yuen: {...}, yayun: {...} }
+  aiBusy: false,
   dirty: false,
   loading: false,
   autoSaveTimer: null,
@@ -314,6 +322,7 @@ const els = {
   navTabs: document.querySelectorAll(".nav-tab"),
   viewWrite: document.getElementById("viewWrite"),
   viewStats: document.getElementById("viewStats"),
+  viewAi: document.getElementById("viewAi"),
   mainContent: document.querySelector(".main-content"),
   paperSheet: document.getElementById("paperSheet"),
   paperFlipLayer: document.getElementById("paperFlipLayer"),
@@ -357,6 +366,20 @@ const els = {
   migrateLegacyBtn: document.getElementById("migrateLegacyBtn"),
   logoutGithubBtn: document.getElementById("logoutGithubBtn"),
   githubStatusMsg: document.getElementById("githubStatusMsg"),
+  geminiApiKey: document.getElementById("geminiApiKey"),
+  geminiModel: document.getElementById("geminiModel"),
+  saveAiConfigBtn: document.getElementById("saveAiConfigBtn"),
+  clearAiConfigBtn: document.getElementById("clearAiConfigBtn"),
+  aiConfigStatusMsg: document.getElementById("aiConfigStatusMsg"),
+  aiCorpusInfo: document.getElementById("aiCorpusInfo"),
+  aiRefreshBtn: document.getElementById("aiRefreshBtn"),
+  aiClearBtn: document.getElementById("aiClearBtn"),
+  aiNoKeyBanner: document.getElementById("aiNoKeyBanner"),
+  aiOpenSettingsBtn: document.getElementById("aiOpenSettingsBtn"),
+  aiMessages: document.getElementById("aiMessages"),
+  aiForm: document.getElementById("aiForm"),
+  aiInput: document.getElementById("aiInput"),
+  aiSendBtn: document.getElementById("aiSendBtn"),
   seedSampleBtn: document.getElementById("seedSampleBtn"),
   clearLocalBtn: document.getElementById("clearLocalBtn"),
 };
@@ -410,6 +433,19 @@ function loadLocalConfig() {
 
 function saveLocalConfig() {
   localStorage.setItem(STORAGE_KEYS.config, JSON.stringify(state.config));
+}
+
+function loadAiConfig() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.aiConfig);
+    if (raw) {
+      state.aiConfig = { ...state.aiConfig, ...JSON.parse(raw) };
+    }
+  } catch (_) {}
+}
+
+function saveAiConfig() {
+  localStorage.setItem(STORAGE_KEYS.aiConfig, JSON.stringify(state.aiConfig));
 }
 
 function readLocalStoreAllUsers() {
@@ -1039,6 +1075,7 @@ async function saveCurrentEntry() {
       if (state.config.mode === "local") {
         saveLocalEntries();
       }
+      state.aiDiaryCache = null;
       state.dirty = false;
       els.saveStatus.textContent = "已儲存";
       els.deleteEntryBtn.classList.remove("hidden");
@@ -1062,6 +1099,7 @@ async function deleteCurrentEntry() {
       await deleteEntryFromGitHub(state.config, state.currentUser, entry);
     }
     delete state.entries[state.selectedDate];
+    state.aiDiaryCache = null;
     if (state.config.mode === "local") {
       saveLocalEntries();
     }
@@ -1235,6 +1273,255 @@ function exportYearMarkdown() {
   URL.revokeObjectURL(url);
 }
 
+// ---------- Gemini AI 日記問答 ----------
+function escapeHtml(str) {
+  return (str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatAiReplyHtml(text) {
+  let html = escapeHtml(text);
+  // 粗體 **...**
+  html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  // 可點擊的日期標籤 YYYY-MM-DD（含 [YYYY-MM-DD]）
+  html = html.replace(
+    /\[?(\d{4}-\d{2}-\d{2})\]?/g,
+    '<button type="button" class="ai-date-link" data-jump-date="$1">$1</button>'
+  );
+  html = html.replace(/\n/g, "<br>");
+  return html;
+}
+
+async function fetchAllUsersEntriesForAI(forceRefresh = false) {
+  if (!forceRefresh && state.aiDiaryCache) {
+    return state.aiDiaryCache;
+  }
+
+  const allByUser = {};
+  if (state.config.mode === "github" && state.config.owner && state.config.repo && state.config.token) {
+    for (const u of USERS) {
+      allByUser[u.id] = await fetchUserEntriesFromGitHub(state.config, u.id);
+    }
+  } else {
+    const localAll = readLocalStoreAllUsers();
+    for (const u of USERS) {
+      allByUser[u.id] = localAll[u.id] || {};
+    }
+  }
+
+  state.aiDiaryCache = allByUser;
+  updateAiCorpusSummary();
+  return allByUser;
+}
+
+function updateAiCorpusSummary() {
+  if (!state.aiDiaryCache) {
+    els.aiCorpusInfo.textContent = "提問時會自動讀取所有使用者的日記（請在問題中說明對象與時間區間）";
+    return;
+  }
+  const parts = USERS.map((u) => `${u.label} ${Object.keys(state.aiDiaryCache[u.id] || {}).length} 篇`);
+  els.aiCorpusInfo.textContent = `已載入日記庫：${parts.join(" · ")}（使用 ${state.aiConfig.model}）`;
+}
+
+function buildDiaryCorpusText(allByUser) {
+  const sections = [];
+  USERS.forEach((u) => {
+    const map = allByUser[u.id] || {};
+    const dates = Object.keys(map).sort();
+    if (dates.length === 0) {
+      sections.push(`=== 使用者：${u.id}（目前無日記）===`);
+      return;
+    }
+    const entriesText = dates
+      .map((d) => `[${d}]\n${(map[d].content || "").trim()}`)
+      .join("\n\n");
+    sections.push(`=== 使用者：${u.id}（共 ${dates.length} 篇）===\n${entriesText}`);
+  });
+  return sections.join("\n\n==============================\n\n");
+}
+
+function buildAiSystemInstruction(allByUser) {
+  const corpus = buildDiaryCorpusText(allByUser);
+  const userNames = USERS.map((u) => u.id).join("、");
+  return [
+    "你是一位細心、客觀且溫暖的個人日記分析助理，請一律使用繁體中文回答。",
+    `今天日期是 ${todayKey()}。目前系統內的使用者有：${userNames}。`,
+    `目前開啟網頁的使用者身分是：${state.currentUser}（若提問者說「我」而未指名，預設指 ${state.currentUser}；若有指名特定人或夫妻雙方，請嚴格依提問指定的對象與時間區間篩選）。`,
+    "回答規則：",
+    "1. 嚴格以提供的日記原文為依據，絕不憑空捏造日記裡沒寫過的事；若指定時間內沒有相關記錄，請老實告知。",
+    "2. 若問題涉及次數統計（例如吵架幾次、吃拉麵幾次），請仔細通讀指定區間內所有相關日期；若連續幾天都在描述同一件事，請合理合併去重並說明你的判斷。",
+    "3. 回答時請附上每一筆依據的日期（使用 YYYY-MM-DD 格式）與簡短摘要，方便使用者點回原日記查看。",
+    "4. 若提問沒有明確指定對象或時間區間，請先以最合理的範圍作答，並在開頭簡短註明你統計的對象與區間。",
+    "",
+    "以下是所有使用者的完整日記內容：",
+    corpus,
+  ].join("\n");
+}
+
+async function callGeminiAPI(allByUser, conversationMessages) {
+  const apiKey = (state.aiConfig.apiKey || "").trim();
+  const model = state.aiConfig.model || "gemini-2.5-flash";
+  if (!apiKey) {
+    throw new Error("尚未設定 Gemini API Key，請先到右上角 ⚙️ 設定中填入。");
+  }
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const contents = conversationMessages
+    .filter((m) => !m.isError)
+    .map((m) => ({
+      role: m.role,
+      parts: [{ text: m.text }],
+    }));
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      systemInstruction: {
+        parts: [{ text: buildAiSystemInstruction(allByUser) }],
+      },
+      contents,
+      generationConfig: {
+        temperature: 0.3,
+      },
+    }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const errMsg = data?.error?.message || `HTTP ${res.status}`;
+    if (res.status === 429) {
+      throw new Error(`請求過於頻繁或超過免費額度上限（429）：${errMsg}`);
+    }
+    throw new Error(`Gemini API 錯誤：${errMsg}`);
+  }
+
+  const reply = (data.candidates?.[0]?.content?.parts || [])
+    .map((p) => p.text || "")
+    .join("")
+    .trim();
+
+  if (!reply) {
+    throw new Error("Gemini 沒有回傳內容，請稍後再試。");
+  }
+  return reply;
+}
+
+function renderAiMessages() {
+  const hasKey = Boolean((state.aiConfig.apiKey || "").trim());
+  els.aiNoKeyBanner.classList.toggle("hidden", hasKey);
+  updateAiCorpusSummary();
+
+  els.aiMessages.innerHTML = "";
+  if (state.aiMessages.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "ai-empty";
+    empty.innerHTML = `
+      <p>直接問任何關於日記的問題，系統會自動讀取 <strong>yuen</strong> 與 <strong>yayun</strong> 的日記來回答。</p>
+      <p class="muted-text" style="font-size:0.84rem;">建議在問題中直接說明對象與時間區間，點回答中的日期就能跳回原日記。</p>
+      <div class="ai-suggestions">
+        <button type="button" class="ai-chip">2026年 yuen 和 yayun 吵架幾次？</button>
+        <button type="button" class="ai-chip">整理 yuen 2026年12月都在忙什麼</button>
+        <button type="button" class="ai-chip">2026年 yuen 最開心的事有哪些？</button>
+      </div>
+    `;
+    empty.querySelectorAll(".ai-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        els.aiInput.value = chip.textContent;
+        els.aiInput.focus();
+      });
+    });
+    els.aiMessages.appendChild(empty);
+    return;
+  }
+
+  state.aiMessages.forEach((msg) => {
+    const wrap = document.createElement("div");
+    wrap.className = `ai-msg ${msg.role}${msg.isError ? " error" : ""}`;
+
+    const role = document.createElement("div");
+    role.className = "ai-msg-role";
+    role.textContent = msg.role === "user" ? "你" : "Gemini";
+
+    const bubble = document.createElement("div");
+    bubble.className = "ai-bubble";
+    if (msg.role === "user") {
+      bubble.textContent = msg.text;
+    } else {
+      bubble.innerHTML = formatAiReplyHtml(msg.text);
+    }
+
+    wrap.appendChild(role);
+    wrap.appendChild(bubble);
+    els.aiMessages.appendChild(wrap);
+  });
+
+  if (state.aiBusy) {
+    const loading = document.createElement("div");
+    loading.className = "ai-msg model";
+    loading.innerHTML = `
+      <div class="ai-msg-role">Gemini</div>
+      <div class="ai-bubble muted-text">正在閱讀日記並思考中...</div>
+    `;
+    els.aiMessages.appendChild(loading);
+  }
+
+  els.aiMessages.scrollTop = els.aiMessages.scrollHeight;
+}
+
+async function handleAiSubmit(e) {
+  if (e) e.preventDefault();
+  if (state.aiBusy) return;
+
+  const question = els.aiInput.value.trim();
+  if (!question) return;
+
+  if (!(state.aiConfig.apiKey || "").trim()) {
+    openSettingsModal();
+    return;
+  }
+
+  els.aiInput.value = "";
+  state.aiMessages.push({ role: "user", text: question });
+  state.aiBusy = true;
+  els.aiSendBtn.disabled = true;
+  renderAiMessages();
+
+  try {
+    const allByUser = await fetchAllUsersEntriesForAI(false);
+    const reply = await callGeminiAPI(allByUser, state.aiMessages);
+    state.aiMessages.push({ role: "model", text: reply });
+  } catch (err) {
+    state.aiMessages.push({
+      role: "model",
+      text: err.message || "發生未知錯誤",
+      isError: true,
+    });
+  } finally {
+    state.aiBusy = false;
+    els.aiSendBtn.disabled = false;
+    renderAiMessages();
+  }
+}
+
+async function jumpToDateFromAi(dateStr) {
+  // 若目前使用者該天沒日記，但另一位使用者有，則自動切過去看
+  if (!state.entries[dateStr] && state.aiDiaryCache) {
+    const otherUser = USERS.find(
+      (u) => u.id !== state.currentUser && state.aiDiaryCache[u.id]?.[dateStr]
+    );
+    if (otherUser) {
+      await switchUser(otherUser.id);
+    }
+  }
+  switchView("write");
+  selectDate(dateStr, { animate: false });
+}
+
 // ---------- 視圖與彈窗 ----------
 function switchView(viewName) {
   clearPageFlip();
@@ -1244,9 +1531,14 @@ function switchView(viewName) {
   });
   els.viewWrite.classList.toggle("active", viewName === "write");
   els.viewStats.classList.toggle("active", viewName === "stats");
+  els.viewAi.classList.toggle("active", viewName === "ai");
+
   if (viewName === "stats") {
     if (state.dirty) saveCurrentEntry();
     renderStats();
+  } else if (viewName === "ai") {
+    if (state.dirty) saveCurrentEntry();
+    renderAiMessages();
   } else {
     renderRecentList();
   }
@@ -1276,6 +1568,12 @@ function openSettingsModal() {
   updateMigrateButtonVisibility();
   els.githubStatusMsg.textContent = "";
   els.githubStatusMsg.className = "status-msg";
+
+  els.geminiApiKey.value = state.aiConfig.apiKey || "";
+  els.geminiModel.value = state.aiConfig.model || "gemini-2.5-flash";
+  els.aiConfigStatusMsg.textContent = "";
+  els.aiConfigStatusMsg.className = "status-msg";
+
   els.settingsModal.classList.remove("hidden");
 }
 
@@ -1296,6 +1594,7 @@ function bindEvents() {
 
   els.syncNowBtn.addEventListener("click", async () => {
     if (state.dirty) await saveCurrentEntry();
+    state.aiDiaryCache = null;
     await loadEntriesForCurrentUser();
   });
 
@@ -1500,6 +1799,7 @@ function bindEvents() {
       const remoteEntries = await fetchUserEntriesFromGitHub(nextConfig, state.currentUser);
       state.config = nextConfig;
       state.entries = remoteEntries;
+      state.aiDiaryCache = null;
       saveLocalConfig();
       updateStorageBadge();
       updateMigrateButtonVisibility();
@@ -1536,6 +1836,7 @@ function bindEvents() {
 
   els.logoutGithubBtn.addEventListener("click", () => {
     state.config = { mode: "local", owner: "", repo: "", branch: "main", token: "" };
+    state.aiDiaryCache = null;
     saveLocalConfig();
     els.ghToken.value = "";
     loadLocalEntries();
@@ -1546,6 +1847,55 @@ function bindEvents() {
     openSettingsModal();
     els.githubStatusMsg.className = "status-msg ok";
     els.githubStatusMsg.textContent = "已清除本機金鑰並切回本機試玩模式。";
+  });
+
+  // Gemini AI 設定與互動
+  els.saveAiConfigBtn.addEventListener("click", () => {
+    const apiKey = els.geminiApiKey.value.trim();
+    const model = els.geminiModel.value || "gemini-2.5-flash";
+    state.aiConfig = { apiKey, model };
+    saveAiConfig();
+    els.aiConfigStatusMsg.className = "status-msg ok";
+    els.aiConfigStatusMsg.textContent = apiKey
+      ? `已儲存 Gemini 設定（${model}）。`
+      : "已更新模型設定（尚未填入 API Key）。";
+    if (state.view === "ai") renderAiMessages();
+  });
+
+  els.clearAiConfigBtn.addEventListener("click", () => {
+    state.aiConfig.apiKey = "";
+    els.geminiApiKey.value = "";
+    saveAiConfig();
+    els.aiConfigStatusMsg.className = "status-msg ok";
+    els.aiConfigStatusMsg.textContent = "已清除本機儲存的 Gemini API Key。";
+    if (state.view === "ai") renderAiMessages();
+  });
+
+  els.aiOpenSettingsBtn.addEventListener("click", openSettingsModal);
+  els.aiForm.addEventListener("submit", handleAiSubmit);
+  els.aiInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      handleAiSubmit();
+    }
+  });
+  els.aiClearBtn.addEventListener("click", () => {
+    state.aiMessages = [];
+    renderAiMessages();
+  });
+  els.aiRefreshBtn.addEventListener("click", async () => {
+    els.aiCorpusInfo.textContent = "正在重新讀取所有使用者的最新日記...";
+    try {
+      await fetchAllUsersEntriesForAI(true);
+    } catch (err) {
+      els.aiCorpusInfo.textContent = `讀取失敗：${err.message}`;
+    }
+  });
+  els.aiMessages.addEventListener("click", (e) => {
+    const btn = e.target.closest(".ai-date-link");
+    if (btn && btn.dataset.jumpDate) {
+      jumpToDateFromAi(btn.dataset.jumpDate);
+    }
   });
 
   els.seedSampleBtn.addEventListener("click", () => {
@@ -1587,6 +1937,7 @@ async function init() {
   updateUserUI();
 
   loadLocalConfig();
+  loadAiConfig();
   bindEvents();
   await loadEntriesForCurrentUser();
 }
