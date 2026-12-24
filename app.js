@@ -314,6 +314,7 @@ const els = {
   navTabs: document.querySelectorAll(".nav-tab"),
   viewWrite: document.getElementById("viewWrite"),
   viewStats: document.getElementById("viewStats"),
+  mainContent: document.querySelector(".main-content"),
   paperSheet: document.getElementById("paperSheet"),
   paperFlipLayer: document.getElementById("paperFlipLayer"),
   prevMonthBtn: document.getElementById("prevMonthBtn"),
@@ -1361,6 +1362,60 @@ function bindEvents() {
   els.nextDayBtn.addEventListener("click", () => {
     selectDate(shiftDays(state.selectedDate, 1));
   });
+
+  // 滑鼠滾輪翻頁（寫日記區：往下滾翻下一天、往上滾翻前一天）
+  let wheelLockUntil = 0;
+  let lastInnerScrollAt = 0;
+  let wheelAccum = 0;
+  let wheelResetTimer = null;
+
+  els.mainContent.addEventListener(
+    "wheel",
+    (e) => {
+      if (state.view !== "write") return;
+      if (!els.settingsModal.classList.contains("hidden")) return;
+      if (e.ctrlKey || e.metaKey) return;
+      if (Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
+
+      const now = performance.now();
+
+      // 長篇日記優先讓內文捲動，到底／到頂停頓一下再捲頁
+      const ta = els.entryContent;
+      if (e.target === ta && ta.scrollHeight > ta.clientHeight + 2) {
+        const atTop = ta.scrollTop <= 1;
+        const atBottom = ta.scrollTop + ta.clientHeight >= ta.scrollHeight - 2;
+        if ((e.deltaY < 0 && !atTop) || (e.deltaY > 0 && !atBottom)) {
+          lastInnerScrollAt = now;
+          wheelAccum = 0;
+          return;
+        }
+        if (now - lastInnerScrollAt < 350) {
+          return;
+        }
+      }
+
+      e.preventDefault();
+
+      if (now < wheelLockUntil) {
+        wheelAccum = 0;
+        return;
+      }
+
+      wheelAccum += e.deltaY;
+      clearTimeout(wheelResetTimer);
+      wheelResetTimer = setTimeout(() => {
+        wheelAccum = 0;
+      }, 180);
+
+      if (Math.abs(wheelAccum) < 35) return;
+
+      const deltaDay = wheelAccum > 0 ? 1 : -1;
+      wheelAccum = 0;
+      wheelLockUntil = now + 540;
+      selectDate(shiftDays(state.selectedDate, deltaDay));
+    },
+    { passive: false }
+  );
 
   els.entryContent.addEventListener("input", scheduleAutoSave);
 
