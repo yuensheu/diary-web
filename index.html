@@ -16,6 +16,9 @@
           <h1>我的日記</h1>
         </div>
         <div class="header-actions">
+          <button id="syncNowBtn" class="icon-btn hidden" title="重新從 GitHub 同步" aria-label="重新同步">
+            🔄
+          </button>
           <button id="themeToggle" class="icon-btn" title="切換亮色／深色模式" aria-label="切換主題">
             <span id="themeIcon">☀️</span>
           </button>
@@ -23,6 +26,12 @@
             ⚙️
           </button>
         </div>
+      </div>
+
+      <!-- 使用者切換 -->
+      <div class="user-switcher" id="userSwitcher" role="group" aria-label="切換使用者">
+        <button type="button" class="user-pill active" data-user="yuen">yuen</button>
+        <button type="button" class="user-pill" data-user="yayun">yayun</button>
       </div>
 
       <div class="storage-pill-wrap">
@@ -180,7 +189,7 @@
               <input type="radio" name="storageMode" value="github" />
               <div>
                 <strong>GitHub 私人倉庫</strong>
-                <p>讀寫你自己的 Private Repo（<code>YYYY/YYYY-MM-DD.md</code>），跨電腦／手機同步。</p>
+                <p>依使用者分資料夾存進 Private Repo（<code>yuen/YYYY/YYYY-MM-DD.md</code>、<code>yayun/YYYY/YYYY-MM-DD.md</code>）。</p>
               </div>
             </label>
           </div>
@@ -212,6 +221,7 @@
           </p>
           <div class="inline-actions">
             <button id="connectGithubBtn" class="primary-btn" type="button">連線並同步</button>
+            <button id="migrateLegacyBtn" class="secondary-btn hidden" type="button">整理舊日記到 yuen/</button>
             <button id="logoutGithubBtn" class="ghost-danger-btn" type="button">清除本機金鑰</button>
           </div>
           <div id="githubStatusMsg" class="status-msg"></div>

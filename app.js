@@ -8,7 +8,14 @@ const STORAGE_KEYS = {
   entries: "mydiary_local_entries_v1",
   config: "mydiary_storage_config_v1",
   seeded: "mydiary_seeded_v1",
+  user: "mydiary_current_user_v1",
 };
+
+const USERS = [
+  { id: "yuen", label: "yuen" },
+  { id: "yayun", label: "yayun" },
+];
+const LEGACY_ROOT_OWNER = "yuen";
 
 const WEEKDAYS = ["週日", "週一", "週二", "週三", "週四", "週五", "週六"];
 
@@ -68,14 +75,16 @@ function entryToMarkdown(entry) {
   ].join("\n");
 }
 
-function markdownToEntry(dateStr, rawText, sha = null) {
+function markdownToEntry(dateStr, rawText, metaExtra = {}) {
   const match = rawText.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
   if (!match) {
     return {
       date: dateStr,
       content: rawText.trim(),
       updatedAt: "",
-      sha,
+      sha: metaExtra.sha || null,
+      filePath: metaExtra.filePath || null,
+      isLegacyRoot: Boolean(metaExtra.isLegacyRoot),
     };
   }
   const metaLines = match[1].split(/\r?\n/);
@@ -93,7 +102,9 @@ function markdownToEntry(dateStr, rawText, sha = null) {
     date: meta.date || dateStr,
     updatedAt: meta.updatedAt || "",
     content: body || meta.title || "",
-    sha,
+    sha: metaExtra.sha || null,
+    filePath: metaExtra.filePath || null,
+    isLegacyRoot: Boolean(metaExtra.isLegacyRoot),
   };
 }
 
@@ -122,37 +133,63 @@ async function ghRequest(config, path, options = {}) {
   return res.status === 204 ? null : res.json();
 }
 
-async function fetchAllEntriesFromGitHub(config) {
+async function fetchUserEntriesFromGitHub(config, userId) {
   const branch = config.branch || "main";
   const entries = {};
+  const userPrefixRegex = new RegExp(`^${userId}/(\\d{4})/(\\d{4}-\\d{2}-\\d{2})\\.md$`);
+  const legacyRootRegex = /^(\d{4})\/(\d{4}-\d{2}-\d{2})\.md$/;
+
   try {
     const treeData = await ghRequest(
       config,
       `git/trees/${encodeURIComponent(branch)}?recursive=1`
     );
-    const mdFiles = (treeData.tree || []).filter(
-      (item) =>
-        item.type === "blob" && /^\d{4}\/\d{4}-\d{2}-\d{2}\.md$/.test(item.path)
-    );
+    const items = treeData.tree || [];
 
-    // 並發分批讀取檔案內容
+    // 1. 該使用者的專屬資料夾檔案（例如 yuen/2026/2026-12-24.md）
+    const userFiles = [];
+    const seenDates = new Set();
+
+    items.forEach((item) => {
+      if (item.type !== "blob") return;
+      const m = item.path.match(userPrefixRegex);
+      if (m) {
+        seenDates.add(m[2]);
+        userFiles.push({ path: item.path, dateStr: m[2], isLegacyRoot: false });
+      }
+    });
+
+    // 2. 舊版根目錄檔案（例如 2026/2026-01-01.md）自動歸屬給 yuen
+    if (userId === LEGACY_ROOT_OWNER) {
+      items.forEach((item) => {
+        if (item.type !== "blob") return;
+        const m = item.path.match(legacyRootRegex);
+        if (m && !seenDates.has(m[2])) {
+          seenDates.add(m[2]);
+          userFiles.push({ path: item.path, dateStr: m[2], isLegacyRoot: true });
+        }
+      });
+    }
+
     const batchSize = 8;
-    for (let i = 0; i < mdFiles.length; i += batchSize) {
-      const batch = mdFiles.slice(i, i + batchSize);
+    for (let i = 0; i < userFiles.length; i += batchSize) {
+      const batch = userFiles.slice(i, i + batchSize);
       await Promise.all(
         batch.map(async (file) => {
           const data = await ghRequest(
             config,
             `contents/${file.path}?ref=${encodeURIComponent(branch)}`
           );
-          const dateStr = file.path.slice(5, 15);
           const raw = base64ToUtf8(data.content || "");
-          entries[dateStr] = markdownToEntry(dateStr, raw, data.sha);
+          entries[file.dateStr] = markdownToEntry(file.dateStr, raw, {
+            sha: data.sha,
+            filePath: file.path,
+            isLegacyRoot: file.isLegacyRoot,
+          });
         })
       );
     }
   } catch (err) {
-    // 空倉庫 (404 / 409) 視為尚無日記
     if (err.status === 404 || err.status === 409) {
       return {};
     }
@@ -161,42 +198,63 @@ async function fetchAllEntriesFromGitHub(config) {
   return entries;
 }
 
-async function saveEntryToGitHub(config, entry) {
+async function saveEntryToGitHub(config, userId, entry) {
   const branch = config.branch || "main";
   const year = entry.date.slice(0, 4);
-  const filePath = `${year}/${entry.date}.md`;
-  let sha = entry.sha || null;
+  const targetPath = `${userId}/${year}/${entry.date}.md`;
+  let targetSha = entry.isLegacyRoot ? null : entry.sha || null;
 
-  if (!sha) {
+  if (!targetSha) {
     try {
       const existing = await ghRequest(
         config,
-        `contents/${filePath}?ref=${encodeURIComponent(branch)}`
+        `contents/${targetPath}?ref=${encodeURIComponent(branch)}`
       );
-      sha = existing.sha;
+      targetSha = existing.sha;
     } catch (err) {
       if (err.status !== 404) throw err;
     }
   }
 
   const payload = {
-    message: `diary: update ${entry.date}`,
+    message: `diary(${userId}): update ${entry.date}`,
     content: utf8ToBase64(entryToMarkdown(entry)),
     branch,
   };
-  if (sha) payload.sha = sha;
+  if (targetSha) payload.sha = targetSha;
 
-  const result = await ghRequest(config, `contents/${filePath}`, {
+  const result = await ghRequest(config, `contents/${targetPath}`, {
     method: "PUT",
     body: JSON.stringify(payload),
   });
-  return result.content.sha;
+
+  // 若原本是舊根目錄檔案，寫入新資料夾成功後自動清理舊檔
+  if (entry.isLegacyRoot && entry.filePath && entry.filePath !== targetPath && entry.sha) {
+    try {
+      await ghRequest(config, `contents/${entry.filePath}`, {
+        method: "DELETE",
+        body: JSON.stringify({
+          message: `diary(${userId}): move ${entry.date} to ${userId}/`,
+          sha: entry.sha,
+          branch,
+        }),
+      });
+    } catch (_) {
+      // 新檔已寫入成功，清理舊檔失敗不影響本次儲存
+    }
+  }
+
+  return {
+    sha: result.content.sha,
+    filePath: targetPath,
+    isLegacyRoot: false,
+  };
 }
 
-async function deleteEntryFromGitHub(config, entry) {
+async function deleteEntryFromGitHub(config, userId, entry) {
   const branch = config.branch || "main";
   const year = entry.date.slice(0, 4);
-  const filePath = `${year}/${entry.date}.md`;
+  const filePath = entry.filePath || `${userId}/${year}/${entry.date}.md`;
   let sha = entry.sha;
   if (!sha) {
     const existing = await ghRequest(
@@ -208,7 +266,7 @@ async function deleteEntryFromGitHub(config, entry) {
   await ghRequest(config, `contents/${filePath}`, {
     method: "DELETE",
     body: JSON.stringify({
-      message: `diary: delete ${entry.date}`,
+      message: `diary(${userId}): delete ${entry.date}`,
       sha,
       branch,
     }),
@@ -219,11 +277,12 @@ async function deleteEntryFromGitHub(config, entry) {
 const state = {
   theme: "dark",
   view: "write",
+  currentUser: "yuen",
   selectedDate: todayKey(),
   calendarYear: new Date().getFullYear(),
   calendarMonth: new Date().getMonth(), // 0-indexed
   statsYear: new Date().getFullYear(),
-  entries: {}, // { "YYYY-MM-DD": { date, title, mood, content, updatedAt, sha? } }
+  entries: {}, // 目前使用者的日記 { "YYYY-MM-DD": { date, content, updatedAt, sha?, filePath?, isLegacyRoot? } }
   config: {
     mode: "local",
     owner: "",
@@ -232,6 +291,7 @@ const state = {
     token: "",
   },
   dirty: false,
+  loading: false,
   autoSaveTimer: null,
 };
 
@@ -242,10 +302,12 @@ const els = {
   sidebarBackdrop: document.getElementById("sidebarBackdrop"),
   mobileMenuBtn: document.getElementById("mobileMenuBtn"),
   mobileDateTitle: document.getElementById("mobileDateTitle"),
+  syncNowBtn: document.getElementById("syncNowBtn"),
   themeToggle: document.getElementById("themeToggle"),
   mobileThemeToggle: document.getElementById("mobileThemeToggle"),
   themeIcon: document.getElementById("themeIcon"),
   settingsBtn: document.getElementById("settingsBtn"),
+  userPills: document.querySelectorAll(".user-pill"),
   storageBadge: document.getElementById("storageBadge"),
   storageBadgeText: document.getElementById("storageBadgeText"),
   navTabs: document.querySelectorAll(".nav-tab"),
@@ -286,6 +348,7 @@ const els = {
   ghBranch: document.getElementById("ghBranch"),
   ghToken: document.getElementById("ghToken"),
   connectGithubBtn: document.getElementById("connectGithubBtn"),
+  migrateLegacyBtn: document.getElementById("migrateLegacyBtn"),
   logoutGithubBtn: document.getElementById("logoutGithubBtn"),
   githubStatusMsg: document.getElementById("githubStatusMsg"),
   seedSampleBtn: document.getElementById("seedSampleBtn"),
@@ -343,34 +406,97 @@ function saveLocalConfig() {
   localStorage.setItem(STORAGE_KEYS.config, JSON.stringify(state.config));
 }
 
-function loadLocalEntries() {
+function readLocalStoreAllUsers() {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.entries);
     if (raw) {
-      state.entries = JSON.parse(raw);
-      return;
+      const parsed = JSON.parse(raw);
+      // 相容舊版扁平結構（將日期鍵值升級歸入 yuen）
+      const keys = Object.keys(parsed);
+      const looksFlat = keys.some((k) => /^\d{4}-\d{2}-\d{2}$/.test(k));
+      if (looksFlat) {
+        const upgraded = { yuen: parsed, yayun: {} };
+        localStorage.setItem(STORAGE_KEYS.entries, JSON.stringify(upgraded));
+        return upgraded;
+      }
+      return { yuen: {}, yayun: {}, ...parsed };
     }
   } catch (_) {}
 
   if (!localStorage.getItem(STORAGE_KEYS.seeded)) {
-    state.entries = createSampleEntries();
-    saveLocalEntries();
+    const seeded = { yuen: createSampleEntries(), yayun: {} };
+    localStorage.setItem(STORAGE_KEYS.entries, JSON.stringify(seeded));
     localStorage.setItem(STORAGE_KEYS.seeded, "1");
-  } else {
-    state.entries = {};
+    return seeded;
   }
+  return { yuen: {}, yayun: {} };
+}
+
+function loadLocalEntries() {
+  const all = readLocalStoreAllUsers();
+  state.entries = all[state.currentUser] || {};
 }
 
 function saveLocalEntries() {
-  localStorage.setItem(STORAGE_KEYS.entries, JSON.stringify(state.entries));
+  const all = readLocalStoreAllUsers();
+  all[state.currentUser] = state.entries;
+  localStorage.setItem(STORAGE_KEYS.entries, JSON.stringify(all));
+}
+
+function updateUserUI() {
+  els.userPills.forEach((pill) => {
+    pill.classList.toggle("active", pill.dataset.user === state.currentUser);
+  });
 }
 
 function updateStorageBadge() {
-  if (state.config.mode === "github" && state.config.owner && state.config.repo) {
-    els.storageBadgeText.textContent = `GitHub · ${state.config.repo}`;
+  const isGh = state.config.mode === "github" && state.config.owner && state.config.repo;
+  if (isGh) {
+    els.storageBadgeText.textContent = `GitHub · ${state.config.repo}/${state.currentUser}`;
   } else {
-    els.storageBadgeText.textContent = "本機試玩模式";
+    els.storageBadgeText.textContent = `本機試玩 · ${state.currentUser}`;
   }
+  els.syncNowBtn.classList.toggle("hidden", !isGh);
+}
+
+function getLegacyRootEntries() {
+  return Object.values(state.entries).filter((e) => e && e.isLegacyRoot);
+}
+
+async function loadEntriesForCurrentUser() {
+  state.loading = true;
+  if (state.config.mode === "github" && state.config.owner && state.config.repo && state.config.token) {
+    updateStorageBadge();
+    els.saveStatus.textContent = `同步 ${state.currentUser} 中...`;
+    try {
+      state.entries = await fetchUserEntriesFromGitHub(state.config, state.currentUser);
+    } catch (err) {
+      state.entries = {};
+      els.saveStatus.textContent = `GitHub 同步失敗：${err.message}`;
+    }
+  } else {
+    state.config.mode = "local";
+    loadLocalEntries();
+    updateStorageBadge();
+  }
+  state.loading = false;
+  renderCalendar();
+  renderRecentList();
+  renderEditor();
+  if (state.view === "stats") renderStats();
+}
+
+async function switchUser(nextUserId) {
+  if (!USERS.some((u) => u.id === nextUserId) || nextUserId === state.currentUser) {
+    return;
+  }
+  if (state.dirty) {
+    await saveCurrentEntry();
+  }
+  state.currentUser = nextUserId;
+  localStorage.setItem(STORAGE_KEYS.user, state.currentUser);
+  updateUserUI();
+  await loadEntriesForCurrentUser();
 }
 
 // ---------- 畫面渲染 ----------
@@ -535,8 +661,10 @@ function renderEditor() {
 
   els.selectedDateHeading.textContent = `${y} 年 ${m} 月 ${d} 日`;
   const isToday = state.selectedDate === todayKey();
-  els.selectedDateSub.textContent = isToday ? `${weekday} · 今天` : weekday;
-  els.mobileDateTitle.textContent = `${m}/${d} (${weekday})`;
+  els.selectedDateSub.textContent = isToday
+    ? `${weekday} · 今天 · ${state.currentUser}`
+    : `${weekday} · ${state.currentUser}`;
+  els.mobileDateTitle.textContent = `[${state.currentUser}] ${m}/${d} (${weekday})`;
 
   const entry = state.entries[state.selectedDate];
   els.entryContent.value = entry ? entry.content || "" : "";
@@ -572,6 +700,7 @@ function selectDate(dateStr) {
 
 async function saveCurrentEntry() {
   clearTimeout(state.autoSaveTimer);
+  if (state.loading) return;
   const content = els.entryContent.value;
 
   if (!content.trim()) {
@@ -580,30 +709,39 @@ async function saveCurrentEntry() {
     return;
   }
 
-  const existing = state.entries[state.selectedDate];
+  const targetDate = state.selectedDate;
+  const targetUser = state.currentUser;
+  const existing = state.entries[targetDate];
   const entry = {
-    date: state.selectedDate,
+    date: targetDate,
     content,
     updatedAt: new Date().toISOString(),
     sha: existing ? existing.sha : null,
+    filePath: existing ? existing.filePath : null,
+    isLegacyRoot: existing ? Boolean(existing.isLegacyRoot) : false,
   };
 
   els.saveStatus.textContent = "儲存中...";
 
   try {
     if (state.config.mode === "github") {
-      entry.sha = await saveEntryToGitHub(state.config, entry);
+      const savedMeta = await saveEntryToGitHub(state.config, targetUser, entry);
+      entry.sha = savedMeta.sha;
+      entry.filePath = savedMeta.filePath;
+      entry.isLegacyRoot = savedMeta.isLegacyRoot;
     }
-    state.entries[state.selectedDate] = entry;
-    if (state.config.mode === "local") {
-      saveLocalEntries();
+    if (state.currentUser === targetUser) {
+      state.entries[targetDate] = entry;
+      if (state.config.mode === "local") {
+        saveLocalEntries();
+      }
+      state.dirty = false;
+      els.saveStatus.textContent = "已儲存";
+      els.deleteEntryBtn.classList.remove("hidden");
+      els.updatedAtText.textContent = `最後更新：${new Date(entry.updatedAt).toLocaleString("zh-TW", { hour12: false })}`;
+      renderCalendar();
+      renderRecentList();
     }
-    state.dirty = false;
-    els.saveStatus.textContent = "已儲存";
-    els.deleteEntryBtn.classList.remove("hidden");
-    els.updatedAtText.textContent = `最後更新：${new Date(entry.updatedAt).toLocaleString("zh-TW", { hour12: false })}`;
-    renderCalendar();
-    renderRecentList();
   } catch (err) {
     els.saveStatus.textContent = `儲存失敗：${err.message}`;
   }
@@ -612,12 +750,12 @@ async function saveCurrentEntry() {
 async function deleteCurrentEntry() {
   const entry = state.entries[state.selectedDate];
   if (!entry) return;
-  if (!confirm(`確定要刪除 ${state.selectedDate} 的日記嗎？`)) return;
+  if (!confirm(`確定要刪除 ${state.currentUser} 在 ${state.selectedDate} 的日記嗎？`)) return;
 
   els.saveStatus.textContent = "刪除中...";
   try {
     if (state.config.mode === "github") {
-      await deleteEntryFromGitHub(state.config, entry);
+      await deleteEntryFromGitHub(state.config, state.currentUser, entry);
     }
     delete state.entries[state.selectedDate];
     if (state.config.mode === "local") {
@@ -783,13 +921,13 @@ function exportYearMarkdown() {
     })
     .join("\n\n---\n\n");
 
-  const blob = new Blob([`# ${yearStr} 年日記合輯\n\n${combined}\n`], {
+  const blob = new Blob([`# ${yearStr} 年日記合輯（${state.currentUser}）\n\n${combined}\n`], {
     type: "text/markdown;charset=utf-8",
   });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `MyDiary-${yearStr}.md`;
+  a.download = `diary-${state.currentUser}-${yearStr}.md`;
   a.click();
   URL.revokeObjectURL(url);
 }
@@ -810,6 +948,18 @@ function switchView(viewName) {
   }
 }
 
+function updateMigrateButtonVisibility() {
+  const legacyList = getLegacyRootEntries();
+  const show =
+    state.config.mode === "github" &&
+    state.currentUser === LEGACY_ROOT_OWNER &&
+    legacyList.length > 0;
+  els.migrateLegacyBtn.classList.toggle("hidden", !show);
+  if (show) {
+    els.migrateLegacyBtn.textContent = `將 ${legacyList.length} 篇舊日記移至 ${LEGACY_ROOT_OWNER}/`;
+  }
+}
+
 function openSettingsModal() {
   els.modeRadios.forEach((r) => {
     r.checked = r.value === state.config.mode;
@@ -819,6 +969,7 @@ function openSettingsModal() {
   els.ghBranch.value = state.config.branch || "main";
   els.ghToken.value = state.config.token || "";
   els.githubConfigFields.classList.toggle("hidden", state.config.mode !== "github");
+  updateMigrateButtonVisibility();
   els.githubStatusMsg.textContent = "";
   els.githubStatusMsg.className = "status-msg";
   els.settingsModal.classList.remove("hidden");
@@ -838,6 +989,18 @@ function bindEvents() {
   const toggleTheme = () => applyTheme(state.theme === "dark" ? "light" : "dark");
   els.themeToggle.addEventListener("click", toggleTheme);
   els.mobileThemeToggle.addEventListener("click", toggleTheme);
+
+  els.syncNowBtn.addEventListener("click", async () => {
+    if (state.dirty) await saveCurrentEntry();
+    await loadEntriesForCurrentUser();
+  });
+
+  els.userPills.forEach((pill) => {
+    pill.addEventListener("click", () => {
+      switchUser(pill.dataset.user);
+      closeMobileSidebar();
+    });
+  });
 
   els.mobileMenuBtn.addEventListener("click", () => {
     els.sidebar.classList.add("open");
@@ -952,20 +1115,40 @@ function bindEvents() {
 
     try {
       const nextConfig = { mode: "github", owner, repo, branch, token };
-      const remoteEntries = await fetchAllEntriesFromGitHub(nextConfig);
+      const remoteEntries = await fetchUserEntriesFromGitHub(nextConfig, state.currentUser);
       state.config = nextConfig;
       state.entries = remoteEntries;
       saveLocalConfig();
       updateStorageBadge();
+      updateMigrateButtonVisibility();
       renderCalendar();
       renderRecentList();
       renderEditor();
       if (state.view === "stats") renderStats();
       els.githubStatusMsg.className = "status-msg ok";
-      els.githubStatusMsg.textContent = `連線成功！共讀取 ${Object.keys(remoteEntries).length} 篇日記。`;
+      els.githubStatusMsg.textContent = `連線成功！共讀取 ${state.currentUser} 的 ${Object.keys(remoteEntries).length} 篇日記。`;
     } catch (err) {
       els.githubStatusMsg.className = "status-msg error";
       els.githubStatusMsg.textContent = `連線失敗：${err.message}`;
+    }
+  });
+
+  els.migrateLegacyBtn.addEventListener("click", async () => {
+    const legacyList = getLegacyRootEntries();
+    if (legacyList.length === 0) return;
+    els.githubStatusMsg.className = "status-msg";
+    els.githubStatusMsg.textContent = `正在整理 ${legacyList.length} 篇舊日記到 ${LEGACY_ROOT_OWNER}/ ...`;
+    try {
+      for (const item of legacyList) {
+        const moved = await saveEntryToGitHub(state.config, LEGACY_ROOT_OWNER, item);
+        state.entries[item.date] = { ...item, ...moved };
+      }
+      updateMigrateButtonVisibility();
+      els.githubStatusMsg.className = "status-msg ok";
+      els.githubStatusMsg.textContent = `整理完成！已將 ${legacyList.length} 篇日記移入 ${LEGACY_ROOT_OWNER}/ 資料夾。`;
+    } catch (err) {
+      els.githubStatusMsg.className = "status-msg error";
+      els.githubStatusMsg.textContent = `整理失敗：${err.message}`;
     }
   });
 
@@ -1014,27 +1197,16 @@ function bindEvents() {
 async function init() {
   const savedTheme = localStorage.getItem(STORAGE_KEYS.theme) || "dark";
   applyTheme(savedTheme);
+
+  const savedUser = localStorage.getItem(STORAGE_KEYS.user);
+  if (USERS.some((u) => u.id === savedUser)) {
+    state.currentUser = savedUser;
+  }
+  updateUserUI();
+
   loadLocalConfig();
   bindEvents();
-
-  if (state.config.mode === "github" && state.config.owner && state.config.repo && state.config.token) {
-    updateStorageBadge();
-    els.saveStatus.textContent = "同步 GitHub 中...";
-    try {
-      state.entries = await fetchAllEntriesFromGitHub(state.config);
-    } catch (err) {
-      els.saveStatus.textContent = `GitHub 同步失敗：${err.message}`;
-      state.entries = {};
-    }
-  } else {
-    state.config.mode = "local";
-    loadLocalEntries();
-    updateStorageBadge();
-  }
-
-  renderCalendar();
-  renderRecentList();
-  renderEditor();
+  await loadEntriesForCurrentUser();
 }
 
 init();
