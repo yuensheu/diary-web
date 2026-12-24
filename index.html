@@ -278,15 +278,15 @@
           </div>
           <div id="githubStatusMsg" class="status-msg"></div>
 
-          <!-- 手機配對 QR Code -->
+          <!-- 手機配對（限時加密連結 & 現場 QR Code） -->
           <div class="pair-box">
             <div class="pair-box-head">
-              <strong>📱 手機快速配對（QR Code）</strong>
-              <span class="hint-text">在本機瀏覽器離線產生，不經過任何伺服器</span>
+              <strong>📱 手機／遠端快速配對</strong>
+              <span class="hint-text">在本機瀏覽器離線加密與產生，不經過任何第三方伺服器</span>
             </div>
             <div class="pair-controls">
               <label class="pair-inline-field">
-                <span>手機預設身分</span>
+                <span>對方預設身分</span>
                 <select id="pairUserSelect" class="select-input sm">
                   <option value="yuen">yuen</option>
                   <option value="yayun">yayun</option>
@@ -298,14 +298,37 @@
               </label>
             </div>
             <div class="inline-actions">
-              <button id="generateQrBtn" class="secondary-btn" type="button">產生手機配對 QR Code</button>
-              <button id="copyPairLinkBtn" class="secondary-btn hidden" type="button">📋 複製配對連結</button>
+              <button id="generateEncLinkBtn" class="primary-btn" type="button">🔒 產生 5 分鐘加密連結（LINE 用）</button>
+              <button id="generateQrBtn" class="secondary-btn" type="button">📱 現場掃描 QR Code</button>
               <button id="hideQrBtn" class="ghost-danger-btn hidden" type="button">隱藏</button>
             </div>
+
+            <!-- 限時加密連結結果區 -->
+            <div id="encLinkArea" class="enc-link-area hidden">
+              <div class="pin-display-row">
+                <div>
+                  <div class="field-label">一次性 6 位數解鎖碼（請分開告訴對方）</div>
+                  <div id="encPinCode" class="pin-code">000 000</div>
+                </div>
+                <div id="encCountdown" class="enc-countdown">剩餘 05:00</div>
+              </div>
+              <div class="inline-actions">
+                <button id="copyEncLinkBtn" class="primary-btn" type="button">📋 複製加密連結</button>
+                <button id="copyEncPinBtn" class="secondary-btn" type="button">複製 6 位數密碼</button>
+              </div>
+              <p class="hint-text">
+                使用 AES-256 加密且 5 分鐘自動失效。建議請對方用 <strong>Chrome／Safari</strong> 開啟連結（不要停在 LINE 內建瀏覽器），配對完後你也可以在 LINE 收回該訊息。
+              </p>
+            </div>
+
+            <!-- 現場 QR Code 區 -->
             <div id="qrPreviewArea" class="qr-preview-area hidden">
               <div id="qrCanvasBox" class="qr-box" aria-label="手機配對 QR Code"></div>
+              <div class="inline-actions">
+                <button id="copyPairLinkBtn" class="secondary-btn" type="button">📋 複製連結</button>
+              </div>
               <p class="hint-text qr-warning">
-                用手機相機掃描即可自動填入設定並同步（載入後會立刻清除網址列金鑰）。請勿截圖外傳。
+                供身旁手機直接掃描，載入後會立刻清除網址列金鑰。請勿截圖外傳。
               </p>
             </div>
           </div>
@@ -358,6 +381,37 @@
           </div>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- 加密配對解鎖彈窗（給收連結的手機用） -->
+  <div id="unlockPairModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="unlockPairTitle">
+    <div class="modal-card unlock-card">
+      <div class="modal-header">
+        <h2 id="unlockPairTitle">🔒 輸入配對密碼</h2>
+        <button id="closeUnlockBtn" class="icon-btn" aria-label="關閉">✕</button>
+      </div>
+      <form id="unlockPairForm" class="modal-body">
+        <p id="unlockLineHint" class="unlock-line-hint hidden">
+          ⚠️ 偵測到你正在用 <strong>LINE 內建瀏覽器</strong>開啟，建議點右上角／右下角「用預設瀏覽器（Safari／Chrome）開啟」再解鎖，才不會關掉 LINE 後需要重新登入。
+        </p>
+        <p class="hint-text">
+          請輸入對方給你的 <strong>6 位數一次性密碼</strong>，解鎖後將自動完成所有日記與 AI 設定。
+        </p>
+        <div id="unlockCountdown" class="unlock-countdown">連結有效剩餘：05:00</div>
+        <input
+          id="unlockPinInput"
+          class="pin-input"
+          type="text"
+          inputmode="numeric"
+          pattern="[0-9]*"
+          maxlength="6"
+          autocomplete="one-time-code"
+          placeholder="輸入 6 位數字"
+        />
+        <div id="unlockStatusMsg" class="status-msg"></div>
+        <button id="unlockSubmitBtn" type="submit" class="primary-btn full-width">解鎖並自動登入</button>
+      </form>
     </div>
   </div>
 

@@ -82,6 +82,107 @@ function fromBase64Url(b64u) {
   return base64ToUtf8(b64);
 }
 
+function bytesToBase64Url(bytes) {
+  let binary = "";
+  bytes.forEach((b) => {
+    binary += String.fromCharCode(b);
+  });
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function base64UrlToBytes(b64u) {
+  let b64 = b64u.replace(/-/g, "+").replace(/_/g, "/");
+  while (b64.length % 4) b64 += "=";
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+const PAIR_LINK_TTL_MS = 5 * 60 * 1000; // 5 分鐘
+const PAIR_PBKDF2_ITERATIONS = 200000;
+
+function generateSixDigitPin() {
+  const buf = new Uint32Array(1);
+  crypto.getRandomValues(buf);
+  return String(buf[0] % 1000000).padStart(6, "0");
+}
+
+async function deriveAesKeyFromPin(pin, saltBytes) {
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(pin),
+    "PBKDF2",
+    false,
+    ["deriveKey"]
+  );
+  return crypto.subtle.deriveKey(
+    {
+      name: "PBKDF2",
+      salt: saltBytes,
+      iterations: PAIR_PBKDF2_ITERATIONS,
+      hash: "SHA-256",
+    },
+    keyMaterial,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+
+async function encryptPairingPayload(payloadObj, pin, expiresAt) {
+  if (!window.crypto || !window.crypto.subtle) {
+    throw new Error("目前環境不支援瀏覽器加密，請從 https:// 線上網址產生加密配對連結。");
+  }
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveAesKeyFromPin(pin, salt);
+  const plaintext = new TextEncoder().encode(
+    JSON.stringify({ ...payloadObj, exp: expiresAt })
+  );
+  const cipherBuf = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    key,
+    plaintext
+  );
+  return {
+    v: 1,
+    exp: expiresAt,
+    s: bytesToBase64Url(salt),
+    iv: bytesToBase64Url(iv),
+    c: bytesToBase64Url(new Uint8Array(cipherBuf)),
+  };
+}
+
+async function decryptPairingEnvelope(envelope, pin) {
+  if (!window.crypto || !window.crypto.subtle) {
+    throw new Error("目前瀏覽器環境不支援解密。");
+  }
+  const salt = base64UrlToBytes(envelope.s);
+  const iv = base64UrlToBytes(envelope.iv);
+  const cipherBytes = base64UrlToBytes(envelope.c);
+  const key = await deriveAesKeyFromPin(pin, salt);
+  const plainBuf = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv },
+    key,
+    cipherBytes
+  );
+  const data = JSON.parse(new TextDecoder().decode(plainBuf));
+  if (!data.exp || Date.now() > data.exp) {
+    throw new Error("EXPIRED");
+  }
+  return data;
+}
+
+function formatRemainingMmSs(expiresAt) {
+  const remainSec = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+  const mm = String(Math.floor(remainSec / 60)).padStart(2, "0");
+  const ss = String(remainSec % 60).padStart(2, "0");
+  return { remainSec, text: `${mm}:${ss}` };
+}
+
 function entryToMarkdown(entry) {
   return [
     "---",
@@ -387,11 +488,25 @@ const els = {
   githubStatusMsg: document.getElementById("githubStatusMsg"),
   pairUserSelect: document.getElementById("pairUserSelect"),
   pairIncludeGemini: document.getElementById("pairIncludeGemini"),
+  generateEncLinkBtn: document.getElementById("generateEncLinkBtn"),
   generateQrBtn: document.getElementById("generateQrBtn"),
   copyPairLinkBtn: document.getElementById("copyPairLinkBtn"),
   hideQrBtn: document.getElementById("hideQrBtn"),
+  encLinkArea: document.getElementById("encLinkArea"),
+  encPinCode: document.getElementById("encPinCode"),
+  encCountdown: document.getElementById("encCountdown"),
+  copyEncLinkBtn: document.getElementById("copyEncLinkBtn"),
+  copyEncPinBtn: document.getElementById("copyEncPinBtn"),
   qrPreviewArea: document.getElementById("qrPreviewArea"),
   qrCanvasBox: document.getElementById("qrCanvasBox"),
+  unlockPairModal: document.getElementById("unlockPairModal"),
+  closeUnlockBtn: document.getElementById("closeUnlockBtn"),
+  unlockPairForm: document.getElementById("unlockPairForm"),
+  unlockLineHint: document.getElementById("unlockLineHint"),
+  unlockCountdown: document.getElementById("unlockCountdown"),
+  unlockPinInput: document.getElementById("unlockPinInput"),
+  unlockStatusMsg: document.getElementById("unlockStatusMsg"),
+  unlockSubmitBtn: document.getElementById("unlockSubmitBtn"),
   geminiApiKey: document.getElementById("geminiApiKey"),
   toggleGeminiKeyBtn: document.getElementById("toggleGeminiKeyBtn"),
   copyGeminiKeyBtn: document.getElementById("copyGeminiKeyBtn"),
@@ -1675,7 +1790,14 @@ function ensureModelOptionExists(modelId) {
   els.geminiModel.value = modelId;
 }
 
-function buildPairingUrl() {
+let lastGeneratedEncUrl = "";
+let lastGeneratedEncPin = "";
+let encCountdownTimer = null;
+let pendingEncryptedEnvelope = null;
+let unlockCountdownTimer = null;
+let unlockFailedAttempts = 0;
+
+function collectPairingPayloadAndBaseUrl() {
   const owner = els.ghOwner.value.trim() || state.config.owner;
   const repo = els.ghRepo.value.trim() || state.config.repo;
   const branch = els.ghBranch.value.trim() || state.config.branch || "main";
@@ -1699,64 +1821,137 @@ function buildPairingUrl() {
       ? `${location.origin}${location.pathname}`
       : `https://${owner}.github.io/diary-web/`;
 
+  return { payload, baseUrl, pairUser };
+}
+
+function buildPairingUrl() {
+  const { payload, baseUrl } = collectPairingPayloadAndBaseUrl();
   const encoded = toBase64Url(JSON.stringify(payload));
   return `${baseUrl}#pair=${encoded}`;
 }
 
 function hideQrPreview() {
   lastGeneratedPairUrl = "";
+  lastGeneratedEncUrl = "";
+  lastGeneratedEncPin = "";
+  clearInterval(encCountdownTimer);
+  encCountdownTimer = null;
   els.qrCanvasBox.innerHTML = "";
   els.qrPreviewArea.classList.add("hidden");
-  els.copyPairLinkBtn.classList.add("hidden");
+  els.encLinkArea.classList.add("hidden");
   els.hideQrBtn.classList.add("hidden");
+}
+
+function applyDecodedPairingData(data) {
+  if (!data || !data.o || !data.r || !data.t) {
+    throw new Error("配對資料不完整");
+  }
+
+  state.config = {
+    mode: "github",
+    owner: String(data.o),
+    repo: String(data.r),
+    branch: String(data.b || "main"),
+    token: String(data.t),
+  };
+  saveLocalConfig();
+
+  if (data.u && USERS.some((u) => u.id === data.u)) {
+    state.currentUser = data.u;
+    localStorage.setItem(STORAGE_KEYS.user, state.currentUser);
+    updateUserUI();
+  }
+
+  if (data.g) {
+    const pairedModel =
+      data.m && !DEPRECATED_GEMINI_MODELS.has(String(data.m))
+        ? String(data.m)
+        : DEFAULT_GEMINI_MODEL;
+    state.aiConfig = {
+      apiKey: String(data.g),
+      model: pairedModel,
+    };
+    saveAiConfig();
+  }
+
+  state.aiDiaryCache = null;
+}
+
+function closeUnlockPairModal() {
+  clearInterval(unlockCountdownTimer);
+  unlockCountdownTimer = null;
+  pendingEncryptedEnvelope = null;
+  els.unlockPairModal.classList.add("hidden");
+}
+
+function openUnlockPairModal(envelope) {
+  pendingEncryptedEnvelope = envelope;
+  unlockFailedAttempts = 0;
+  els.unlockPinInput.value = "";
+  els.unlockPinInput.disabled = false;
+  els.unlockSubmitBtn.disabled = false;
+  els.unlockStatusMsg.textContent = "";
+  els.unlockStatusMsg.className = "status-msg";
+
+  const isLineBrowser = /\bLine\//i.test(navigator.userAgent || "");
+  els.unlockLineHint.classList.toggle("hidden", !isLineBrowser);
+
+  const updateTimer = () => {
+    const { remainSec, text } = formatRemainingMmSs(envelope.exp);
+    if (remainSec <= 0) {
+      els.unlockCountdown.textContent = "連結已超過 5 分鐘效期";
+      els.unlockCountdown.classList.add("expired");
+      els.unlockPinInput.disabled = true;
+      els.unlockSubmitBtn.disabled = true;
+      els.unlockStatusMsg.className = "status-msg error";
+      els.unlockStatusMsg.textContent = "此限時配對連結已過期，請對方重新產生一組新連結。";
+      clearInterval(unlockCountdownTimer);
+      unlockCountdownTimer = null;
+    } else {
+      els.unlockCountdown.textContent = `連結有效剩餘：${text}`;
+      els.unlockCountdown.classList.remove("expired");
+    }
+  };
+
+  updateTimer();
+  clearInterval(unlockCountdownTimer);
+  unlockCountdownTimer = setInterval(updateTimer, 1000);
+
+  els.unlockPairModal.classList.remove("hidden");
+  setTimeout(() => els.unlockPinInput.focus(), 80);
 }
 
 function tryApplyPairingFromHash() {
   const hash = location.hash || "";
-  if (!hash.startsWith("#pair=")) return false;
+  if (!hash.startsWith("#pair=") && !hash.startsWith("#epair=")) return false;
 
-  const encoded = hash.slice("#pair=".length);
-  // 立刻從網址列移除金鑰片段，避免留在瀏覽紀錄或截圖中
+  const isEncrypted = hash.startsWith("#epair=");
+  const encoded = hash.slice(isEncrypted ? "#epair=".length : "#pair=".length);
+
+  // 立刻從網址列移除配對片段，避免留在瀏覽紀錄或截圖中
   try {
     history.replaceState(null, "", `${location.pathname}${location.search}`);
   } catch (_) {
     location.hash = "";
   }
 
+  if (isEncrypted) {
+    try {
+      const envelope = JSON.parse(fromBase64Url(encoded));
+      if (!envelope || !envelope.s || !envelope.iv || !envelope.c || !envelope.exp) {
+        throw new Error("加密連結格式不正確");
+      }
+      openUnlockPairModal(envelope);
+      return true;
+    } catch (err) {
+      showToast(`加密配對連結無效：${err.message}`, 4500);
+      return false;
+    }
+  }
+
   try {
     const data = JSON.parse(fromBase64Url(encoded));
-    if (!data || !data.o || !data.r || !data.t) {
-      throw new Error("配對資料不完整");
-    }
-
-    state.config = {
-      mode: "github",
-      owner: String(data.o),
-      repo: String(data.r),
-      branch: String(data.b || "main"),
-      token: String(data.t),
-    };
-    saveLocalConfig();
-
-    if (data.u && USERS.some((u) => u.id === data.u)) {
-      state.currentUser = data.u;
-      localStorage.setItem(STORAGE_KEYS.user, state.currentUser);
-      updateUserUI();
-    }
-
-    if (data.g) {
-      const pairedModel =
-        data.m && !DEPRECATED_GEMINI_MODELS.has(String(data.m))
-          ? String(data.m)
-          : DEFAULT_GEMINI_MODEL;
-      state.aiConfig = {
-        apiKey: String(data.g),
-        model: pairedModel,
-      };
-      saveAiConfig();
-    }
-
-    state.aiDiaryCache = null;
+    applyDecodedPairingData(data);
     showToast(`✅ 手機配對成功！已切換為 ${state.currentUser} 並自動同步日記`, 4500);
     return true;
   } catch (err) {
@@ -2077,8 +2272,59 @@ function bindEvents() {
     copyTextToClipboard(els.geminiApiKey.value.trim(), "已複製 Gemini API Key");
   });
 
+  els.generateEncLinkBtn.addEventListener("click", async () => {
+    try {
+      hideQrPreview();
+      const { payload, baseUrl, pairUser } = collectPairingPayloadAndBaseUrl();
+      const pin = generateSixDigitPin();
+      const expiresAt = Date.now() + PAIR_LINK_TTL_MS;
+
+      els.githubStatusMsg.className = "status-msg";
+      els.githubStatusMsg.textContent = "正在以 AES-256 加密產生限時連結...";
+
+      const envelope = await encryptPairingPayload(payload, pin, expiresAt);
+      const encUrl = `${baseUrl}#epair=${toBase64Url(JSON.stringify(envelope))}`;
+      lastGeneratedEncUrl = encUrl;
+      lastGeneratedEncPin = pin;
+
+      els.encPinCode.textContent = `${pin.slice(0, 3)} ${pin.slice(3)}`;
+      els.encLinkArea.classList.remove("hidden");
+      els.hideQrBtn.classList.remove("hidden");
+
+      const updateSenderTimer = () => {
+        const { remainSec, text } = formatRemainingMmSs(expiresAt);
+        if (remainSec <= 0) {
+          els.encCountdown.textContent = "已過期";
+          els.encCountdown.classList.add("expired");
+          clearInterval(encCountdownTimer);
+          encCountdownTimer = null;
+        } else {
+          els.encCountdown.textContent = `剩餘 ${text}`;
+          els.encCountdown.classList.remove("expired");
+        }
+      };
+      updateSenderTimer();
+      encCountdownTimer = setInterval(updateSenderTimer, 1000);
+
+      els.githubStatusMsg.className = "status-msg ok";
+      els.githubStatusMsg.textContent = `已產生「${pairUser}」的 5 分鐘加密連結！請複製連結傳 LINE，並另外告知 6 位數密碼。`;
+    } catch (err) {
+      els.githubStatusMsg.className = "status-msg error";
+      els.githubStatusMsg.textContent = err.message;
+    }
+  });
+
+  els.copyEncLinkBtn.addEventListener("click", () => {
+    copyTextToClipboard(lastGeneratedEncUrl, "已複製 5 分鐘加密連結（不含密碼）");
+  });
+
+  els.copyEncPinBtn.addEventListener("click", () => {
+    copyTextToClipboard(lastGeneratedEncPin, "已複製 6 位數密碼");
+  });
+
   els.generateQrBtn.addEventListener("click", () => {
     try {
+      hideQrPreview();
       if (typeof window.qrcode !== "function") {
         throw new Error("QR Code 模組尚未載入完成，請重新整理頁面後再試。");
       }
@@ -2089,10 +2335,9 @@ function bindEvents() {
       qr.make();
       els.qrCanvasBox.innerHTML = qr.createSvgTag({ cellSize: 4, scalable: true });
       els.qrPreviewArea.classList.remove("hidden");
-      els.copyPairLinkBtn.classList.remove("hidden");
       els.hideQrBtn.classList.remove("hidden");
       els.githubStatusMsg.className = "status-msg ok";
-      els.githubStatusMsg.textContent = `已產生「${els.pairUserSelect.value}」的手機配對 QR Code。`;
+      els.githubStatusMsg.textContent = `已產生「${els.pairUserSelect.value}」的現場掃描 QR Code。`;
     } catch (err) {
       els.githubStatusMsg.className = "status-msg error";
       els.githubStatusMsg.textContent = err.message;
@@ -2104,6 +2349,55 @@ function bindEvents() {
   });
 
   els.hideQrBtn.addEventListener("click", hideQrPreview);
+
+  // 接收端：輸入 6 位數密碼解鎖加密配對連結
+  els.closeUnlockBtn.addEventListener("click", closeUnlockPairModal);
+  els.unlockPairForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!pendingEncryptedEnvelope) return;
+    if (Date.now() > pendingEncryptedEnvelope.exp) {
+      els.unlockStatusMsg.className = "status-msg error";
+      els.unlockStatusMsg.textContent = "連結已過期，請對方重新產生。";
+      return;
+    }
+
+    const pin = els.unlockPinInput.value.replace(/\D/g, "");
+    if (pin.length !== 6) {
+      els.unlockStatusMsg.className = "status-msg error";
+      els.unlockStatusMsg.textContent = "請輸入完整的 6 位數字密碼。";
+      return;
+    }
+
+    els.unlockSubmitBtn.disabled = true;
+    els.unlockStatusMsg.className = "status-msg";
+    els.unlockStatusMsg.textContent = "正在解密並連線同步...";
+
+    try {
+      const data = await decryptPairingEnvelope(pendingEncryptedEnvelope, pin);
+      applyDecodedPairingData(data);
+      closeUnlockPairModal();
+      await loadEntriesForCurrentUser();
+      showToast(`✅ 配對成功！歡迎 ${state.currentUser}，已自動同步日記`, 4500);
+    } catch (err) {
+      els.unlockSubmitBtn.disabled = false;
+      if (err && err.message === "EXPIRED") {
+        els.unlockStatusMsg.className = "status-msg error";
+        els.unlockStatusMsg.textContent = "連結已超過 5 分鐘效期，請重新產生。";
+        return;
+      }
+      unlockFailedAttempts++;
+      if (unlockFailedAttempts >= 5) {
+        els.unlockPinInput.disabled = true;
+        els.unlockSubmitBtn.disabled = true;
+        els.unlockStatusMsg.className = "status-msg error";
+        els.unlockStatusMsg.textContent = "密碼錯誤次數過多，已鎖定此連結，請重新產生。";
+      } else {
+        els.unlockStatusMsg.className = "status-msg error";
+        els.unlockStatusMsg.textContent = `密碼錯誤，請再試一次（剩餘 ${5 - unlockFailedAttempts} 次機會）。`;
+        els.unlockPinInput.select();
+      }
+    }
+  });
 
   // Gemini AI 設定與互動
   els.refreshModelsBtn.addEventListener("click", async () => {
