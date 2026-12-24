@@ -24,6 +24,9 @@ const DEFAULT_NOTE_COLOR_BY_AUTHOR = {
 const VALID_NOTE_COLORS = new Set(["rose", "blue", "gold", "sage", "lavender"]);
 const NOTES_PREVIEW_LIMIT = 4;
 const NOTES_MARKER = "<!-- diary-notes -->";
+const STICKIES_MARKER = "<!-- diary-stickies -->";
+const VALID_STICKY_COLORS = new Set(["yellow", "mint", "pink"]);
+const STICKY_COLLAPSE_CHARS = 120;
 
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 const DEPRECATED_GEMINI_MODELS = new Set([
@@ -205,64 +208,122 @@ function serializeNotesBlock(notes) {
   return `\n\n${NOTES_MARKER}\n${blocks.join("\n\n")}`;
 }
 
-function parseBodyAndNotes(rawBody) {
-  const markerIdx = rawBody.indexOf(NOTES_MARKER);
-  if (markerIdx === -1) {
-    return { content: rawBody, notes: [] };
+function serializeStickiesBlock(stickies) {
+  if (!Array.isArray(stickies) || stickies.length === 0) return "";
+  const blocks = stickies.map((s) => {
+    const id = String(s.id || `s_${Date.now()}`).replace(/"/g, "");
+    const color = VALID_STICKY_COLORS.has(s.color) ? s.color : "yellow";
+    const safeText = (s.text || "").replace(/\[\/sticky\]/gi, "[/sticky ]").trim();
+    return `[sticky id="${id}" color="${color}"]\n${safeText}\n[/sticky]`;
+  });
+  return `\n\n${STICKIES_MARKER}\n${blocks.join("\n\n")}`;
+}
+
+function parseBodyAndSections(rawBody) {
+  const markers = [
+    { type: "notes", idx: rawBody.indexOf(NOTES_MARKER), len: NOTES_MARKER.length },
+    { type: "stickies", idx: rawBody.indexOf(STICKIES_MARKER), len: STICKIES_MARKER.length },
+  ]
+    .filter((m) => m.idx !== -1)
+    .sort((a, b) => a.idx - b.idx);
+
+  if (markers.length === 0) {
+    return { content: rawBody, notes: [], stickies: [] };
   }
-  const content = rawBody.slice(0, markerIdx).replace(/\s+$/, "");
-  const notesRaw = rawBody.slice(markerIdx + NOTES_MARKER.length);
+
+  const content = rawBody.slice(0, markers[0].idx).replace(/\s+$/, "");
+  let notesRaw = "";
+  let stickiesRaw = "";
+
+  markers.forEach((m, i) => {
+    const start = m.idx + m.len;
+    const end = i + 1 < markers.length ? markers[i + 1].idx : rawBody.length;
+    const slice = rawBody.slice(start, end);
+    if (m.type === "notes") notesRaw = slice;
+    if (m.type === "stickies") stickiesRaw = slice;
+  });
+
   const notes = [];
-  const noteRegex = /\[note([^\]]*)\]\r?\n([\s\S]*?)\r?\n\[\/note\]/g;
-  let match;
-  let seq = 1;
-  while ((match = noteRegex.exec(notesRaw)) !== null) {
-    const attrStr = match[1] || "";
-    const text = (match[2] || "").trim();
-    const attrs = {};
-    const attrRegex = /(\w+)="([^"]*)"/g;
-    let am;
-    while ((am = attrRegex.exec(attrStr)) !== null) {
-      attrs[am[1]] = am[2];
-    }
-    const author = attrs.author || "yuen";
-    const color = VALID_NOTE_COLORS.has(attrs.color)
-      ? attrs.color
-      : DEFAULT_NOTE_COLOR_BY_AUTHOR[author] || "rose";
-    if (text) {
-      notes.push({
-        id: attrs.id || `n_${seq++}`,
-        author,
-        date: attrs.date || "",
-        color,
-        text,
-      });
+  if (notesRaw) {
+    const noteRegex = /\[note([^\]]*)\]\r?\n([\s\S]*?)\r?\n\[\/note\]/g;
+    let match;
+    let seq = 1;
+    while ((match = noteRegex.exec(notesRaw)) !== null) {
+      const attrStr = match[1] || "";
+      const text = (match[2] || "").trim();
+      const attrs = {};
+      const attrRegex = /(\w+)="([^"]*)"/g;
+      let am;
+      while ((am = attrRegex.exec(attrStr)) !== null) {
+        attrs[am[1]] = am[2];
+      }
+      const author = attrs.author || "yuen";
+      const color = VALID_NOTE_COLORS.has(attrs.color)
+        ? attrs.color
+        : DEFAULT_NOTE_COLOR_BY_AUTHOR[author] || "rose";
+      if (text) {
+        notes.push({
+          id: attrs.id || `n_${seq++}`,
+          author,
+          date: attrs.date || "",
+          color,
+          text,
+        });
+      }
     }
   }
-  return { content, notes };
+
+  const stickies = [];
+  if (stickiesRaw) {
+    const stickyRegex = /\[sticky([^\]]*)\]\r?\n([\s\S]*?)\r?\n\[\/sticky\]/g;
+    let match;
+    let seq = 1;
+    while ((match = stickyRegex.exec(stickiesRaw)) !== null) {
+      const attrStr = match[1] || "";
+      const text = (match[2] || "").trim();
+      const attrs = {};
+      const attrRegex = /(\w+)="([^"]*)"/g;
+      let am;
+      while ((am = attrRegex.exec(attrStr)) !== null) {
+        attrs[am[1]] = am[2];
+      }
+      const color = VALID_STICKY_COLORS.has(attrs.color) ? attrs.color : "yellow";
+      if (text) {
+        stickies.push({
+          id: attrs.id || `s_${seq++}`,
+          color,
+          text,
+        });
+      }
+    }
+  }
+
+  return { content, notes, stickies };
 }
 
 function entryToMarkdown(entry) {
   const body = (entry.content || "").replace(/\s+$/, "");
   const notesPart = serializeNotesBlock(entry.notes);
+  const stickiesPart = serializeStickiesBlock(entry.stickies);
   return [
     "---",
     `date: ${entry.date}`,
     `updatedAt: ${entry.updatedAt || new Date().toISOString()}`,
     "---",
     "",
-    `${body}${notesPart}`,
+    `${body}${notesPart}${stickiesPart}`,
   ].join("\n");
 }
 
 function markdownToEntry(dateStr, rawText, metaExtra = {}) {
   const match = rawText.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
   if (!match) {
-    const parsed = parseBodyAndNotes(rawText.trim());
+    const parsed = parseBodyAndSections(rawText.trim());
     return {
       date: dateStr,
       content: parsed.content,
       notes: parsed.notes,
+      stickies: parsed.stickies,
       updatedAt: "",
       sha: metaExtra.sha || null,
       filePath: metaExtra.filePath || null,
@@ -280,12 +341,13 @@ function markdownToEntry(dateStr, rawText, metaExtra = {}) {
     }
   });
   const rawBody = match[2].replace(/^\r?\n/, "");
-  const parsed = parseBodyAndNotes(rawBody);
+  const parsed = parseBodyAndSections(rawBody);
   return {
     date: meta.date || dateStr,
     updatedAt: meta.updatedAt || "",
     content: parsed.content || meta.title || "",
     notes: parsed.notes,
+    stickies: parsed.stickies,
     sha: metaExtra.sha || null,
     filePath: metaExtra.filePath || null,
     isLegacyRoot: Boolean(metaExtra.isLegacyRoot),
@@ -489,6 +551,9 @@ const state = {
   noteComposerAuthor: "yayun",
   noteComposerColor: "rose",
   editingNoteId: null,
+  stickyComposerColor: "yellow",
+  editingStickyId: null,
+  expandedStickyIds: new Set(),
 };
 
 // ---------- DOM 參照 ----------
@@ -540,6 +605,14 @@ const els = {
   noteComposerInput: document.getElementById("noteComposerInput"),
   cancelNoteBtn: document.getElementById("cancelNoteBtn"),
   submitNoteBtn: document.getElementById("submitNoteBtn"),
+  stickiesCountBadge: document.getElementById("stickiesCountBadge"),
+  openStickyComposerBtn: document.getElementById("openStickyComposerBtn"),
+  stickyComposer: document.getElementById("stickyComposer"),
+  stickySwatches: document.querySelectorAll(".sticky-swatch"),
+  stickyComposerInput: document.getElementById("stickyComposerInput"),
+  cancelStickyBtn: document.getElementById("cancelStickyBtn"),
+  submitStickyBtn: document.getElementById("submitStickyBtn"),
+  stickiesList: document.getElementById("stickiesList"),
   wordCount: document.getElementById("wordCount"),
   updatedAtText: document.getElementById("updatedAtText"),
   statsYearSelect: document.getElementById("statsYearSelect"),
@@ -949,8 +1022,11 @@ function renderEditor() {
   els.saveStatus.textContent = entry ? "已儲存" : "空白日期";
   state.dirty = false;
   state.notesExpanded = false;
+  state.expandedStickyIds = new Set();
   closeNoteComposer();
+  closeStickyComposer();
   renderNotes();
+  renderStickies();
 }
 
 function getNotesForSelectedDate() {
@@ -1141,6 +1217,7 @@ async function upsertNoteFromComposer(e) {
     date: state.selectedDate,
     content: els.entryContent.value,
     notes: nextNotes,
+    stickies: existingEntry && Array.isArray(existingEntry.stickies) ? existingEntry.stickies : [],
     updatedAt: existingEntry ? existingEntry.updatedAt : "",
     sha: existingEntry ? existingEntry.sha : null,
     filePath: existingEntry ? existingEntry.filePath : null,
@@ -1158,13 +1235,199 @@ async function deleteNoteById(noteId) {
   if (!confirm("確定要刪除這則註解嗎？")) return;
 
   const nextNotes = existingEntry.notes.filter((n) => n.id !== noteId);
+  const existingStickies = Array.isArray(existingEntry.stickies) ? existingEntry.stickies : [];
   state.entries[state.selectedDate] = {
     ...existingEntry,
     content: els.entryContent.value,
     notes: nextNotes,
+    stickies: existingStickies,
   };
   renderNotes();
-  if (!els.entryContent.value.trim() && nextNotes.length === 0) {
+  if (!els.entryContent.value.trim() && nextNotes.length === 0 && existingStickies.length === 0) {
+    await deleteCurrentEntry();
+  } else {
+    await saveCurrentEntry();
+  }
+}
+
+// ---------- 右側當頁便利貼 ----------
+function getStickiesForSelectedDate() {
+  const entry = state.entries[state.selectedDate];
+  return entry && Array.isArray(entry.stickies) ? entry.stickies : [];
+}
+
+function updateStickyComposerUI() {
+  els.stickySwatches.forEach((sw) => {
+    sw.classList.toggle("active", sw.dataset.color === state.stickyComposerColor);
+  });
+  els.stickyComposerInput.className = `sticky-composer-textarea sn-${state.stickyComposerColor}`;
+  els.submitStickyBtn.textContent = state.editingStickyId ? "更新便利貼" : "貼上便利貼";
+}
+
+function openStickyComposer(editSticky = null) {
+  if (editSticky) {
+    state.editingStickyId = editSticky.id;
+    state.stickyComposerColor = VALID_STICKY_COLORS.has(editSticky.color)
+      ? editSticky.color
+      : "yellow";
+    els.stickyComposerInput.value = editSticky.text || "";
+  } else {
+    state.editingStickyId = null;
+    const count = getStickiesForSelectedDate().length;
+    const cycle = ["yellow", "mint", "pink"];
+    state.stickyComposerColor = cycle[count % cycle.length];
+    els.stickyComposerInput.value = "";
+  }
+  updateStickyComposerUI();
+  els.stickyComposer.classList.remove("hidden");
+  setTimeout(() => els.stickyComposerInput.focus(), 40);
+}
+
+function closeStickyComposer() {
+  state.editingStickyId = null;
+  els.stickyComposer.classList.add("hidden");
+  els.stickyComposerInput.value = "";
+}
+
+function renderStickies() {
+  const stickies = getStickiesForSelectedDate();
+  els.stickiesCountBadge.textContent = `${stickies.length} 張`;
+  els.stickiesList.innerHTML = "";
+
+  if (stickies.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "stickies-empty";
+    empty.textContent = "這一天還沒有便利貼。有與今天無關的補充事項或靈感時，可點右上角「＋ 貼一張」。";
+    els.stickiesList.appendChild(empty);
+    return;
+  }
+
+  stickies.forEach((sticky) => {
+    const color = VALID_STICKY_COLORS.has(sticky.color) ? sticky.color : "yellow";
+    const chars = countChars(sticky.text);
+    const lineBreaks = (sticky.text.match(/\n/g) || []).length;
+    const isLong = chars > STICKY_COLLAPSE_CHARS || lineBreaks >= 5;
+    const isExpanded = state.expandedStickyIds.has(sticky.id);
+
+    const card = document.createElement("article");
+    card.className = `sticky-card sn-${color}`;
+
+    const body = document.createElement("div");
+    body.className = isLong && !isExpanded ? "sticky-card-body clamped" : "sticky-card-body";
+    body.textContent = sticky.text;
+
+    const footer = document.createElement("div");
+    footer.className = "sticky-card-footer";
+
+    if (isLong) {
+      const expandBtn = document.createElement("button");
+      expandBtn.type = "button";
+      expandBtn.className = "sticky-expand-btn";
+      expandBtn.textContent = isExpanded ? "收合" : `展開全文（${chars} 字）`;
+      expandBtn.addEventListener("click", () => {
+        if (state.expandedStickyIds.has(sticky.id)) {
+          state.expandedStickyIds.delete(sticky.id);
+        } else {
+          state.expandedStickyIds.add(sticky.id);
+        }
+        renderStickies();
+      });
+      footer.appendChild(expandBtn);
+    } else {
+      const countSpan = document.createElement("span");
+      countSpan.style.opacity = "0.75";
+      countSpan.textContent = `${chars} 字`;
+      footer.appendChild(countSpan);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "sticky-card-actions";
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "sticky-mini-btn";
+    editBtn.textContent = "編輯";
+    editBtn.addEventListener("click", () => openStickyComposer(sticky));
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "sticky-mini-btn";
+    delBtn.textContent = "刪除";
+    delBtn.addEventListener("click", () => deleteStickyById(sticky.id));
+
+    actions.appendChild(editBtn);
+    actions.appendChild(delBtn);
+    footer.appendChild(actions);
+
+    card.appendChild(body);
+    card.appendChild(footer);
+    els.stickiesList.appendChild(card);
+  });
+}
+
+async function upsertStickyFromComposer(e) {
+  if (e) e.preventDefault();
+  const text = els.stickyComposerInput.value.trim();
+  if (!text) return;
+
+  const existingEntry = state.entries[state.selectedDate];
+  const nextStickies =
+    existingEntry && Array.isArray(existingEntry.stickies)
+      ? [...existingEntry.stickies]
+      : [];
+
+  let savedId = state.editingStickyId;
+  if (state.editingStickyId) {
+    const idx = nextStickies.findIndex((s) => s.id === state.editingStickyId);
+    if (idx !== -1) {
+      nextStickies[idx] = {
+        ...nextStickies[idx],
+        color: state.stickyComposerColor,
+        text,
+      };
+    }
+  } else {
+    savedId = `s_${Date.now().toString(36)}`;
+    nextStickies.push({
+      id: savedId,
+      color: state.stickyComposerColor,
+      text,
+    });
+  }
+
+  state.expandedStickyIds.add(savedId);
+
+  state.entries[state.selectedDate] = {
+    date: state.selectedDate,
+    content: els.entryContent.value,
+    notes: existingEntry && Array.isArray(existingEntry.notes) ? existingEntry.notes : [],
+    stickies: nextStickies,
+    updatedAt: existingEntry ? existingEntry.updatedAt : "",
+    sha: existingEntry ? existingEntry.sha : null,
+    filePath: existingEntry ? existingEntry.filePath : null,
+    isLegacyRoot: existingEntry ? Boolean(existingEntry.isLegacyRoot) : false,
+  };
+
+  closeStickyComposer();
+  renderStickies();
+  await saveCurrentEntry();
+}
+
+async function deleteStickyById(stickyId) {
+  const existingEntry = state.entries[state.selectedDate];
+  if (!existingEntry || !Array.isArray(existingEntry.stickies)) return;
+  if (!confirm("確定要撕掉這張便利貼嗎？")) return;
+
+  const nextStickies = existingEntry.stickies.filter((s) => s.id !== stickyId);
+  const existingNotes = Array.isArray(existingEntry.notes) ? existingEntry.notes : [];
+  state.entries[state.selectedDate] = {
+    ...existingEntry,
+    content: els.entryContent.value,
+    notes: existingNotes,
+    stickies: nextStickies,
+  };
+  renderStickies();
+  if (!els.entryContent.value.trim() && existingNotes.length === 0 && nextStickies.length === 0) {
     await deleteCurrentEntry();
   } else {
     await saveCurrentEntry();
@@ -1496,8 +1759,9 @@ async function saveCurrentEntry() {
   const targetUser = state.currentUser;
   const existing = state.entries[targetDate];
   const notes = existing && Array.isArray(existing.notes) ? existing.notes : [];
+  const stickies = existing && Array.isArray(existing.stickies) ? existing.stickies : [];
 
-  if (!content.trim() && notes.length === 0) {
+  if (!content.trim() && notes.length === 0 && stickies.length === 0) {
     els.saveStatus.textContent = "尚無內容";
     state.dirty = false;
     return;
@@ -1507,6 +1771,7 @@ async function saveCurrentEntry() {
     date: targetDate,
     content,
     notes,
+    stickies,
     updatedAt: new Date().toISOString(),
     sha: existing ? existing.sha : null,
     filePath: existing ? existing.filePath : null,
@@ -1665,7 +1930,15 @@ function renderSearchResults() {
           (n.text || "").toLowerCase().includes(q) ||
           (n.author || "").toLowerCase().includes(q)
       );
-    return d.includes(q) || (e.content || "").toLowerCase().includes(q) || notesHit;
+    const stickiesHit =
+      Array.isArray(e.stickies) &&
+      e.stickies.some((s) => (s.text || "").toLowerCase().includes(q));
+    return (
+      d.includes(q) ||
+      (e.content || "").toLowerCase().includes(q) ||
+      notesHit ||
+      stickiesHit
+    );
   });
 
   els.searchCountText.textContent = q
@@ -1688,9 +1961,11 @@ function renderSearchResults() {
     btn.type = "button";
     btn.className = "search-item";
     const noteCount = Array.isArray(e.notes) ? e.notes.length : 0;
-    const metaRight = noteCount > 0
-      ? `${countChars(e.content)} 字 · ✏️ ${noteCount} 則註解`
-      : `${countChars(e.content)} 字`;
+    const stickyCount = Array.isArray(e.stickies) ? e.stickies.length : 0;
+    const metaParts = [`${countChars(e.content)} 字`];
+    if (noteCount > 0) metaParts.push(`✏️ ${noteCount} 則註解`);
+    if (stickyCount > 0) metaParts.push(`📌 ${stickyCount} 張便利貼`);
+    const metaRight = metaParts.join(" · ");
     btn.innerHTML = `
       <div class="search-item-head">
         <span>${d}</span>
@@ -1728,7 +2003,12 @@ function exportYearMarkdown() {
               .map((n) => `> [${n.author} · ${n.date || ""} 批註] ${n.text}`)
               .join("\n>\n")
           : "";
-      return `## ${e.date}\n\n${e.content || ""}${notesText}`;
+      const stickiesText =
+        Array.isArray(e.stickies) && e.stickies.length > 0
+          ? "\n\n### 📌 當頁便利貼\n" +
+            e.stickies.map((s) => `- ${s.text.replace(/\n/g, "\n  ")}`).join("\n")
+          : "";
+      return `## ${e.date}\n\n${e.content || ""}${notesText}${stickiesText}`;
     })
     .join("\n\n---\n\n");
 
@@ -1816,7 +2096,14 @@ function buildDiaryCorpusText(allByUser) {
                 .map((n) => `[批註 | 作者: ${n.author} | 日期: ${n.date || ""}] ${n.text}`)
                 .join("\n")
             : "";
-        return `[${d}]\n${(e.content || "").trim()}${notesPart}`;
+        const stickiesPart =
+          Array.isArray(e.stickies) && e.stickies.length > 0
+            ? "\n" +
+              e.stickies
+                .map((s) => `[當頁便利貼（補充事項）] ${s.text}`)
+                .join("\n")
+            : "";
+        return `[${d}]\n${(e.content || "").trim()}${notesPart}${stickiesPart}`;
       })
       .join("\n\n");
     sections.push(`=== 使用者：${u.id}（共 ${dates.length} 篇）===\n${entriesText}`);
@@ -2418,11 +2705,12 @@ function bindEvents() {
 
       const now = performance.now();
 
-      // 長篇日記或有多則批註時，優先讓文字框或主區域正常捲動；到頂／到底停頓一下再捲頁
-      const ta = els.entryContent;
-      if (e.target === ta && ta.scrollHeight > ta.clientHeight + 2) {
-        const atTop = ta.scrollTop <= 1;
-        const atBottom = ta.scrollTop + ta.clientHeight >= ta.scrollHeight - 2;
+      // 長篇日記、批註輸入框、便利貼輸入框或主區域有捲軸時，優先正常捲動；到頂／到底停頓一下再捲頁
+      const activeTa =
+        e.target && e.target.tagName === "TEXTAREA" ? e.target : null;
+      if (activeTa && activeTa.scrollHeight > activeTa.clientHeight + 2) {
+        const atTop = activeTa.scrollTop <= 1;
+        const atBottom = activeTa.scrollTop + activeTa.clientHeight >= activeTa.scrollHeight - 2;
         if ((e.deltaY < 0 && !atTop) || (e.deltaY > 0 && !atBottom)) {
           lastInnerScrollAt = now;
           wheelAccum = 0;
@@ -2504,6 +2792,29 @@ function bindEvents() {
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
       e.preventDefault();
       upsertNoteFromComposer();
+    }
+  });
+
+  // 右側當頁便利貼互動
+  els.openStickyComposerBtn.addEventListener("click", () => {
+    if (els.stickyComposer.classList.contains("hidden")) {
+      openStickyComposer(null);
+    } else {
+      closeStickyComposer();
+    }
+  });
+  els.cancelStickyBtn.addEventListener("click", closeStickyComposer);
+  els.stickySwatches.forEach((sw) => {
+    sw.addEventListener("click", () => {
+      state.stickyComposerColor = sw.dataset.color;
+      updateStickyComposerUI();
+    });
+  });
+  els.stickyComposer.addEventListener("submit", upsertStickyFromComposer);
+  els.stickyComposerInput.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      upsertStickyFromComposer();
     }
   });
 
