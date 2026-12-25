@@ -614,12 +614,10 @@ const els = {
   submitStickyBtn: document.getElementById("submitStickyBtn"),
   stickiesList: document.getElementById("stickiesList"),
   wordCount: document.getElementById("wordCount"),
-  updatedAtText: document.getElementById("updatedAtText"),
   statsYearSelect: document.getElementById("statsYearSelect"),
   exportYearBtn: document.getElementById("exportYearBtn"),
   statTotalEntries: document.getElementById("statTotalEntries"),
   statTotalWords: document.getElementById("statTotalWords"),
-  statStreak: document.getElementById("statStreak"),
   yearSummaryText: document.getElementById("yearSummaryText"),
   heatmapGrid: document.getElementById("heatmapGrid"),
   searchInput: document.getElementById("searchInput"),
@@ -669,7 +667,6 @@ const els = {
   clearAiConfigBtn: document.getElementById("clearAiConfigBtn"),
   aiConfigStatusMsg: document.getElementById("aiConfigStatusMsg"),
   toast: document.getElementById("toast"),
-  aiCorpusInfo: document.getElementById("aiCorpusInfo"),
   aiRefreshBtn: document.getElementById("aiRefreshBtn"),
   aiClearBtn: document.getElementById("aiClearBtn"),
   aiNoKeyBanner: document.getElementById("aiNoKeyBanner"),
@@ -1015,10 +1012,6 @@ function renderEditor() {
 
   els.deleteEntryBtn.classList.toggle("hidden", !entry);
   updateWordCount();
-  els.updatedAtText.textContent =
-    entry && entry.updatedAt
-      ? `最後更新：${new Date(entry.updatedAt).toLocaleString("zh-TW", { hour12: false })}`
-      : "這一天還沒有記錄";
   els.saveStatus.textContent = entry ? "已儲存" : "空白日期";
   state.dirty = false;
   state.notesExpanded = false;
@@ -1295,10 +1288,6 @@ function renderStickies() {
   els.stickiesList.innerHTML = "";
 
   if (stickies.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "stickies-empty";
-    empty.textContent = "這一天還沒有便利貼。有與今天無關的補充事項或靈感時，可點右上角「＋ 貼一張」。";
-    els.stickiesList.appendChild(empty);
     return;
   }
 
@@ -1447,7 +1436,6 @@ function buildPaperSnapshotData() {
     content: els.entryContent.value || "",
     placeholder: els.entryContent.placeholder || "",
     wordCount: els.wordCount.textContent || "",
-    updatedAt: els.updatedAtText.textContent || "",
     scrollTop: els.entryContent.scrollTop || 0,
   };
 }
@@ -1479,10 +1467,7 @@ function createFlipSheetElement(snapshot, extraClass) {
 
   const wc = document.createElement("span");
   wc.textContent = snapshot.wordCount;
-  const upd = document.createElement("span");
-  upd.textContent = snapshot.updatedAt;
   footer.appendChild(wc);
-  footer.appendChild(upd);
 
   sheet.appendChild(topbar);
   sheet.appendChild(body);
@@ -1796,7 +1781,6 @@ async function saveCurrentEntry() {
       state.dirty = false;
       els.saveStatus.textContent = "已儲存";
       els.deleteEntryBtn.classList.remove("hidden");
-      els.updatedAtText.textContent = `最後更新：${new Date(entry.updatedAt).toLocaleString("zh-TW", { hour12: false })}`;
       renderCalendar();
       renderRecentList();
     }
@@ -1840,19 +1824,6 @@ function scheduleAutoSave() {
 }
 
 // ---------- 統計與搜尋 ----------
-function computeStreak() {
-  let streak = 0;
-  let cursor = todayKey();
-  if (!state.entries[cursor]) {
-    cursor = shiftDays(cursor, -1);
-  }
-  while (state.entries[cursor]) {
-    streak++;
-    cursor = shiftDays(cursor, -1);
-  }
-  return streak;
-}
-
 function renderStats() {
   const dates = Object.keys(state.entries);
   const totalWords = dates.reduce(
@@ -1862,7 +1833,6 @@ function renderStats() {
 
   els.statTotalEntries.textContent = dates.length;
   els.statTotalWords.textContent = totalWords.toLocaleString("zh-TW");
-  els.statStreak.textContent = `${computeStreak()} 天`;
 
   // 年份下拉選單
   const yearsSet = new Set([new Date().getFullYear()]);
@@ -2005,7 +1975,7 @@ function exportYearMarkdown() {
           : "";
       const stickiesText =
         Array.isArray(e.stickies) && e.stickies.length > 0
-          ? "\n\n### 📌 當頁便利貼\n" +
+          ? "\n\n### 📌 便利貼\n" +
             e.stickies.map((s) => `- ${s.text.replace(/\n/g, "\n  ")}`).join("\n")
           : "";
       return `## ${e.date}\n\n${e.content || ""}${notesText}${stickiesText}`;
@@ -2064,17 +2034,7 @@ async function fetchAllUsersEntriesForAI(forceRefresh = false) {
   }
 
   state.aiDiaryCache = allByUser;
-  updateAiCorpusSummary();
   return allByUser;
-}
-
-function updateAiCorpusSummary() {
-  if (!state.aiDiaryCache) {
-    els.aiCorpusInfo.textContent = "提問時會自動讀取所有使用者的日記（請在問題中說明對象與時間區間）";
-    return;
-  }
-  const parts = USERS.map((u) => `${u.label} ${Object.keys(state.aiDiaryCache[u.id] || {}).length} 篇`);
-  els.aiCorpusInfo.textContent = `已載入日記庫：${parts.join(" · ")}（使用 ${state.aiConfig.model}）`;
 }
 
 function buildDiaryCorpusText(allByUser) {
@@ -2181,28 +2141,9 @@ async function callGeminiAPI(allByUser, conversationMessages) {
 function renderAiMessages() {
   const hasKey = Boolean((state.aiConfig.apiKey || "").trim());
   els.aiNoKeyBanner.classList.toggle("hidden", hasKey);
-  updateAiCorpusSummary();
 
   els.aiMessages.innerHTML = "";
   if (state.aiMessages.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "ai-empty";
-    empty.innerHTML = `
-      <p>直接問任何關於日記的問題，系統會自動讀取 <strong>yuen</strong> 與 <strong>yayun</strong> 的日記來回答。</p>
-      <p class="muted-text" style="font-size:0.84rem;">建議在問題中直接說明對象與時間區間，點回答中的日期就能跳回原日記。</p>
-      <div class="ai-suggestions">
-        <button type="button" class="ai-chip">2026年 yuen 和 yayun 吵架幾次？</button>
-        <button type="button" class="ai-chip">整理 yuen 2026年12月都在忙什麼</button>
-        <button type="button" class="ai-chip">2026年 yuen 最開心的事有哪些？</button>
-      </div>
-    `;
-    empty.querySelectorAll(".ai-chip").forEach((chip) => {
-      chip.addEventListener("click", () => {
-        els.aiInput.value = chip.textContent;
-        els.aiInput.focus();
-      });
-    });
-    els.aiMessages.appendChild(empty);
     return;
   }
 
@@ -3145,11 +3086,13 @@ function bindEvents() {
     renderAiMessages();
   });
   els.aiRefreshBtn.addEventListener("click", async () => {
-    els.aiCorpusInfo.textContent = "正在重新讀取所有使用者的最新日記...";
+    showToast("正在重新讀取所有使用者的最新日記...");
     try {
-      await fetchAllUsersEntriesForAI(true);
+      const all = await fetchAllUsersEntriesForAI(true);
+      const parts = USERS.map((u) => `${u.label} ${Object.keys(all[u.id] || {}).length} 篇`);
+      showToast(`已更新日記庫：${parts.join(" · ")}`);
     } catch (err) {
-      els.aiCorpusInfo.textContent = `讀取失敗：${err.message}`;
+      showToast(`讀取失敗：${err.message}`, 4500);
     }
   });
   els.aiMessages.addEventListener("click", (e) => {

@@ -172,17 +172,16 @@
 
             <div class="editor-footer">
               <span id="wordCount" class="muted-text">0 字</span>
-              <span id="updatedAtText" class="muted-text">尚未儲存</span>
             </div>
           </div>
           <div class="paper-flip-layer" id="paperFlipLayer" aria-hidden="true"></div>
         </div>
 
-        <!-- 右側當頁便利貼區（與當日正文無關的補充備忘） -->
-        <aside class="sticky-rail" id="stickyRailAside" aria-label="當頁便利貼">
+        <!-- 右側便利貼區 -->
+        <aside class="sticky-rail" id="stickyRailAside" aria-label="便利貼">
           <div class="sticky-rail-header">
             <div class="sticky-rail-title-group">
-              <span class="sticky-rail-title">📌 當頁便利貼</span>
+              <span class="sticky-rail-title">📌 便利貼</span>
               <span id="stickiesCountBadge" class="notes-count">0 張</span>
             </div>
             <button id="openStickyComposerBtn" type="button" class="day-nav-btn accent-outline">＋ 貼一張</button>
@@ -234,10 +233,6 @@
               <div class="stat-label">累積字數</div>
               <div class="stat-value" id="statTotalWords">0</div>
             </div>
-            <div class="stat-card">
-              <div class="stat-label">目前連續天數</div>
-              <div class="stat-value" id="statStreak">0 天</div>
-            </div>
           </div>
 
           <!-- 年度熱力圖 -->
@@ -270,10 +265,7 @@
       <section id="viewAi" class="view">
         <div class="ai-container">
           <div class="ai-header">
-            <div>
-              <h2>✨ AI 日記問答</h2>
-              <div id="aiCorpusInfo" class="muted-text ai-sub">直接輸入問題並說明對象與時間區間</div>
-            </div>
+            <h2>✨ AI 日記問答</h2>
             <div class="ai-header-actions">
               <button id="aiRefreshBtn" type="button" class="secondary-btn" title="重新讀取所有使用者的最新日記">🔄 更新日記庫</button>
               <button id="aiClearBtn" type="button" class="secondary-btn">清空對話</button>
@@ -292,7 +284,7 @@
               id="aiInput"
               class="ai-textarea"
               rows="2"
-              placeholder="直接問任何問題，請說明對象與時間（例如：2026年 yuen 和 yayun 吵架幾次？Enter 送出，Shift+Enter 換行）"
+              placeholder="輸入問題...（Enter 送出，Shift+Enter 換行）"
             ></textarea>
             <button id="aiSendBtn" type="submit" class="primary-btn ai-send-btn">送出</button>
           </form>
