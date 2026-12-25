@@ -44,13 +44,6 @@
         <button type="button" class="user-pill" data-user="yayun">yayun</button>
       </div>
 
-      <div class="storage-pill-wrap">
-        <button id="storageBadge" class="storage-pill" title="點擊切換儲存設定">
-          <span class="status-dot"></span>
-          <span id="storageBadgeText">本機試玩模式</span>
-        </button>
-      </div>
-
       <!-- 主導覽 -->
       <nav class="nav-tabs" aria-label="主選單">
         <button class="nav-tab active" data-view="write">✍️ 日記</button>
@@ -79,12 +72,6 @@
           <span id="monthEntryCount" class="muted-text">本月 0 篇</span>
           <button id="openMonthSummaryBtn" type="button" class="text-btn">✉️ 月小結</button>
         </div>
-      </section>
-
-      <!-- 最近日記列表 -->
-      <section class="recent-section">
-        <div class="section-label">最近記錄</div>
-        <ul id="recentList" class="recent-list"></ul>
       </section>
     </aside>
 
@@ -274,11 +261,11 @@
             </div>
           </div>
 
-          <!-- 每月溫柔小結 -->
+          <!-- 每月小結 -->
           <div class="panel-card monthly-summary-card">
             <div class="panel-head monthly-summary-head">
               <div>
-                <h3>✉️ 每月溫柔小結</h3>
+                <h3>✉️ 每月小結</h3>
                 <span id="summaryMetaText" class="muted-text summary-meta"></span>
               </div>
               <div class="summary-controls">
@@ -330,6 +317,16 @@
             <div class="ai-header-actions">
               <button id="aiRefreshBtn" type="button" class="secondary-btn" title="重新讀取所有使用者的最新日記">🔄 更新日記庫</button>
               <button id="aiClearBtn" type="button" class="secondary-btn">清空對話</button>
+            </div>
+          </div>
+
+          <!-- 日期範圍選擇列（預設一鍵全部時間） -->
+          <div class="ai-range-bar" id="aiRangeBar">
+            <div id="aiRangeChips" class="ai-range-chips" role="group" aria-label="AI 讀取日期範圍"></div>
+            <div id="aiCustomRangeWrap" class="ai-custom-range hidden">
+              <input id="aiRangeFrom" type="date" class="select-input sm" aria-label="起始日期" />
+              <span class="muted-text">～</span>
+              <input id="aiRangeTo" type="date" class="select-input sm" aria-label="結束日期" />
             </div>
           </div>
 

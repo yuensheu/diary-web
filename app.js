@@ -649,6 +649,9 @@ const state = {
   },
   aiMessages: [], // { role: "user" | "model", text, isError? }
   aiDiaryCache: null, // { yuen: {...}, yayun: {...} }
+  aiRangeMode: "all", // "all" | "30d" | "90d" | "year:YYYY" | "custom"
+  aiRangeFrom: "",
+  aiRangeTo: "",
   aiBusy: false,
   dirty: false,
   loading: false,
@@ -688,8 +691,6 @@ const els = {
   otdDismissBtn: document.getElementById("otdDismissBtn"),
   otdQuote: document.getElementById("otdQuote"),
   userPills: document.querySelectorAll(".user-pill"),
-  storageBadge: document.getElementById("storageBadge"),
-  storageBadgeText: document.getElementById("storageBadgeText"),
   navTabs: document.querySelectorAll(".nav-tab"),
   viewWrite: document.getElementById("viewWrite"),
   viewStats: document.getElementById("viewStats"),
@@ -705,7 +706,6 @@ const els = {
   todayBtn: document.getElementById("todayBtn"),
   monthEntryCount: document.getElementById("monthEntryCount"),
   openMonthSummaryBtn: document.getElementById("openMonthSummaryBtn"),
-  recentList: document.getElementById("recentList"),
   selectedDateHeading: document.getElementById("selectedDateHeading"),
   selectedDateSub: document.getElementById("selectedDateSub"),
   prevDayBtn: document.getElementById("prevDayBtn"),
@@ -794,6 +794,10 @@ const els = {
   toast: document.getElementById("toast"),
   aiRefreshBtn: document.getElementById("aiRefreshBtn"),
   aiClearBtn: document.getElementById("aiClearBtn"),
+  aiRangeChips: document.getElementById("aiRangeChips"),
+  aiCustomRangeWrap: document.getElementById("aiCustomRangeWrap"),
+  aiRangeFrom: document.getElementById("aiRangeFrom"),
+  aiRangeTo: document.getElementById("aiRangeTo"),
   aiNoKeyBanner: document.getElementById("aiNoKeyBanner"),
   aiOpenSettingsBtn: document.getElementById("aiOpenSettingsBtn"),
   aiMessages: document.getElementById("aiMessages"),
@@ -1040,11 +1044,6 @@ function updateUserUI() {
 
 function updateStorageBadge() {
   const isGh = state.config.mode === "github" && state.config.owner && state.config.repo;
-  if (isGh) {
-    els.storageBadgeText.textContent = `GitHub · ${state.config.repo}/${state.currentUser}`;
-  } else {
-    els.storageBadgeText.textContent = `本機試玩 · ${state.currentUser}`;
-  }
   els.syncNowBtn.classList.toggle("hidden", !isGh);
 }
 
@@ -1074,10 +1073,10 @@ async function loadEntriesForCurrentUser() {
   }
   state.loading = false;
   renderCalendar();
-  renderRecentList();
   renderEditor();
   renderNewNotesBanner();
   if (state.view === "stats") renderStats();
+  if (state.view === "ai") renderAiRangeChips();
 }
 
 async function switchUser(nextUserId) {
@@ -1194,56 +1193,6 @@ function createDayButton(dateStr, dayNum, isOtherMonth, today) {
     closeMobileSidebar();
   });
   return btn;
-}
-
-function renderRecentList() {
-  const sortedDates = Object.keys(state.entries).sort().reverse().slice(0, 8);
-  els.recentList.innerHTML = "";
-
-  if (sortedDates.length === 0) {
-    const empty = document.createElement("li");
-    empty.className = "muted-text";
-    empty.style.fontSize = "0.82rem";
-    empty.style.padding = "6px 4px";
-    empty.textContent = "還沒有日記，從今天開始寫吧！";
-    els.recentList.appendChild(empty);
-    return;
-  }
-
-  sortedDates.forEach((dateStr) => {
-    const entry = state.entries[dateStr];
-    const li = document.createElement("li");
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "recent-item";
-    if (dateStr === state.selectedDate && state.view === "write") {
-      btn.classList.add("active");
-    }
-
-    const firstLine = (entry.content || "")
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .find(Boolean);
-    const preview = firstLine ? firstLine.slice(0, 24) : "（空白內容）";
-
-    btn.innerHTML = `
-      <div class="recent-item-date">
-        <span>${dateStr}</span>
-        <span>${countChars(entry.content)} 字</span>
-      </div>
-      <div class="recent-item-title"></div>
-    `;
-    btn.querySelector(".recent-item-title").textContent = preview;
-
-    btn.addEventListener("click", () => {
-      switchView("write");
-      selectDate(dateStr);
-      closeMobileSidebar();
-    });
-
-    li.appendChild(btn);
-    els.recentList.appendChild(li);
-  });
 }
 
 function renderEditor() {
@@ -2043,7 +1992,6 @@ function selectDate(dateStr, options = {}) {
   state.calendarYear = d.getFullYear();
   state.calendarMonth = d.getMonth();
   renderCalendar();
-  renderRecentList();
   renderEditor();
 
   if (direction && prevSnapshot) {
@@ -2098,7 +2046,6 @@ async function saveCurrentEntry() {
       els.saveStatus.textContent = "已儲存";
       els.deleteEntryBtn.classList.remove("hidden");
       renderCalendar();
-      renderRecentList();
     }
   } catch (err) {
     els.saveStatus.textContent = `儲存失敗：${err.message}`;
@@ -2122,7 +2069,6 @@ async function deleteCurrentEntry() {
     }
     renderEditor();
     renderCalendar();
-    renderRecentList();
   } catch (err) {
     els.saveStatus.textContent = `刪除失敗：${err.message}`;
   }
@@ -2165,7 +2111,7 @@ function renderStats() {
   renderSearchResults();
 }
 
-// ---------- 每月溫柔小結 ----------
+// ---------- 每月小結 ----------
 function renderMonthlySummary() {
   const monthCounts = {};
   Object.keys(state.entries).forEach((d) => {
@@ -2204,7 +2150,7 @@ function renderMonthlySummary() {
   if (state.summaryBusy) {
     els.generateSummaryBtn.textContent = "撰寫中...";
     els.monthlySummaryBody.innerHTML =
-      '<div class="monthly-summary-empty">正在溫柔閱讀這個月的日記並整理回顧信...</div>';
+      '<div class="monthly-summary-empty">正在閱讀這個月的日記並整理每月小結...</div>';
     return;
   }
 
@@ -2287,7 +2233,7 @@ async function generateMonthlySummary() {
             role: "user",
             parts: [
               {
-                text: `請幫 ${state.currentUser} 寫一封 ${y} 年 ${Number(m)} 月的溫柔月小結（共 ${monthDates.length} 篇日記）：\n\n${monthEntriesText}`,
+                text: `請幫 ${state.currentUser} 寫一封 ${y} 年 ${Number(m)} 月的每月小結（共 ${monthDates.length} 篇日記）：\n\n${monthEntriesText}`,
               },
             ],
           },
@@ -2607,13 +2553,90 @@ async function fetchAllUsersEntriesForAI(forceRefresh = false) {
   return allByUser;
 }
 
-function buildDiaryCorpusText(allByUser) {
+function getAiSelectedRange() {
+  const mode = state.aiRangeMode || "all";
+  const today = todayKey();
+  if (mode === "all") {
+    return { from: null, to: null, label: "全部時間" };
+  }
+  if (mode === "30d") {
+    const from = shiftDays(today, -30);
+    return { from, to: today, label: `近 30 天（${from} ～ ${today}）` };
+  }
+  if (mode === "90d") {
+    const from = shiftDays(today, -90);
+    return { from, to: today, label: `近 3 個月（${from} ～ ${today}）` };
+  }
+  if (mode.startsWith("year:")) {
+    const y = mode.slice(5);
+    return { from: `${y}-01-01`, to: `${y}-12-31`, label: `${y} 年` };
+  }
+  if (mode === "custom") {
+    const from = state.aiRangeFrom || null;
+    const to = state.aiRangeTo || null;
+    if (!from && !to) return { from: null, to: null, label: "全部時間" };
+    return { from, to, label: `${from || "最早"} ～ ${to || "最新"}` };
+  }
+  return { from: null, to: null, label: "全部時間" };
+}
+
+function renderAiRangeChips() {
+  const yearsSet = new Set([new Date().getFullYear()]);
+  Object.keys(state.entries).forEach((d) => yearsSet.add(Number(d.slice(0, 4))));
+  if (state.aiDiaryCache) {
+    USERS.forEach((u) => {
+      Object.keys(state.aiDiaryCache[u.id] || {}).forEach((d) =>
+        yearsSet.add(Number(d.slice(0, 4)))
+      );
+    });
+  }
+  const years = Array.from(yearsSet)
+    .filter((y) => !Number.isNaN(y))
+    .sort((a, b) => b - a);
+
+  const options = [
+    { id: "all", label: "全部時間" },
+    { id: "30d", label: "近 30 天" },
+    { id: "90d", label: "近 3 個月" },
+    ...years.slice(0, 4).map((y) => ({ id: `year:${y}`, label: `${y} 年` })),
+    { id: "custom", label: "自訂區間" },
+  ];
+
+  els.aiRangeChips.innerHTML = "";
+  options.forEach((opt) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `filter-chip${state.aiRangeMode === opt.id ? " active" : ""}`;
+    btn.textContent = opt.label;
+    btn.addEventListener("click", () => {
+      state.aiRangeMode = opt.id;
+      if (opt.id === "custom" && !state.aiRangeTo) {
+        state.aiRangeTo = todayKey();
+        els.aiRangeTo.value = state.aiRangeTo;
+      }
+      renderAiRangeChips();
+    });
+    els.aiRangeChips.appendChild(btn);
+  });
+
+  els.aiCustomRangeWrap.classList.toggle("hidden", state.aiRangeMode !== "custom");
+  els.aiRangeFrom.value = state.aiRangeFrom || "";
+  els.aiRangeTo.value = state.aiRangeTo || "";
+}
+
+function buildDiaryCorpusText(allByUser, range) {
   const sections = [];
   USERS.forEach((u) => {
     const map = allByUser[u.id] || {};
-    const dates = Object.keys(map).sort();
+    const dates = Object.keys(map)
+      .filter((d) => {
+        if (range.from && d < range.from) return false;
+        if (range.to && d > range.to) return false;
+        return true;
+      })
+      .sort();
     if (dates.length === 0) {
-      sections.push(`=== 使用者：${u.id}（目前無日記）===`);
+      sections.push(`=== 使用者：${u.id}（此區間無日記）===`);
       return;
     }
     const entriesText = dates
@@ -2642,19 +2665,26 @@ function buildDiaryCorpusText(allByUser) {
 }
 
 function buildAiSystemInstruction(allByUser) {
-  const corpus = buildDiaryCorpusText(allByUser);
+  const range = getAiSelectedRange();
+  const corpus = buildDiaryCorpusText(allByUser, range);
   const userNames = USERS.map((u) => u.id).join("、");
+  const spouseMapping =
+    state.currentUser === "yuen"
+      ? "當前操作與提問的使用者是 yuen：提問中的「我 / 自己」一律指 yuen；「我老婆 / 太太 / 妻子 / 另一半」指 yayun。"
+      : "當前操作與提問的使用者是 yayun：提問中的「我 / 自己」一律指 yayun；「我老公 / 先生 / 丈夫 / 另一半」指 yuen。";
+
   return [
     "你是一位細心、客觀且溫暖的個人日記分析助理，請一律使用繁體中文回答。",
-    `今天日期是 ${todayKey()}。目前系統內的使用者有：${userNames}。`,
-    `目前開啟網頁的使用者身分是：${state.currentUser}（若提問者說「我」而未指名，預設指 ${state.currentUser}；若有指名特定人或夫妻雙方，請嚴格依提問指定的對象與時間區間篩選）。`,
+    `今天日期是 ${todayKey()}。目前系統內的使用者有：${userNames}（夫妻兩人）。`,
+    spouseMapping,
+    `本次提供給你的日記日期範圍為：${range.label}。`,
     "回答規則：",
-    "1. 嚴格以提供的日記原文為依據，絕不憑空捏造日記裡沒寫過的事；若指定時間內沒有相關記錄，請老實告知。",
-    "2. 若問題涉及次數統計（例如吵架幾次、吃拉麵幾次），請仔細通讀指定區間內所有相關日期；若連續幾天都在描述同一件事，請合理合併去重並說明你的判斷。",
+    "1. 嚴格以提供的日記原文（含批註與便利貼）為依據，絕不憑空捏造日記裡沒寫過的事；若此日期範圍內沒有相關記錄，請老實告知並提醒使用者可切換至「全部時間」或擴大日期區間。",
+    "2. 若問題涉及次數統計（例如吵架幾次、吃拉麵幾次），請仔細通讀範圍內所有相關日期；若連續幾天都在描述同一件事，請合理合併去重並說明你的判斷。",
     "3. 回答時請附上每一筆依據的日期（使用 YYYY-MM-DD 格式）與簡短摘要，方便使用者點回原日記查看。",
-    "4. 若提問沒有明確指定對象或時間區間，請先以最合理的範圍作答，並在開頭簡短註明你統計的對象與區間。",
+    "4. 若提問明確點名另一位使用者或夫妻兩人，請依提問對象回答；未特別指名時，以當前使用者的日記為主。",
     "",
-    "以下是所有使用者的完整日記內容：",
+    "以下是範圍內的完整日記內容：",
     corpus,
   ].join("\n");
 }
@@ -2816,9 +2846,8 @@ function switchView(viewName) {
     renderStats();
   } else if (viewName === "ai") {
     if (state.dirty) saveCurrentEntry();
+    renderAiRangeChips();
     renderAiMessages();
-  } else {
-    renderRecentList();
   }
 }
 
@@ -3418,7 +3447,6 @@ function bindEvents() {
 
   // 設定彈窗
   els.settingsBtn.addEventListener("click", openSettingsModal);
-  els.storageBadge.addEventListener("click", openSettingsModal);
   els.closeSettingsBtn.addEventListener("click", closeSettingsModal);
   els.settingsModal.addEventListener("click", (e) => {
     if (e.target === els.settingsModal) closeSettingsModal();
@@ -3435,7 +3463,6 @@ function bindEvents() {
         loadLocalSummaries();
         updateStorageBadge();
         renderCalendar();
-        renderRecentList();
         renderEditor();
         if (state.view === "stats") renderStats();
       }
@@ -3468,7 +3495,6 @@ function bindEvents() {
       updateStorageBadge();
       updateMigrateButtonVisibility();
       renderCalendar();
-      renderRecentList();
       renderEditor();
       renderNewNotesBanner();
       if (state.view === "stats") renderStats();
@@ -3508,7 +3534,6 @@ function bindEvents() {
     loadLocalSummaries();
     updateStorageBadge();
     renderCalendar();
-    renderRecentList();
     renderEditor();
     openSettingsModal();
     els.githubStatusMsg.className = "status-msg ok";
@@ -3714,11 +3739,18 @@ function bindEvents() {
     showToast("正在重新讀取所有使用者的最新日記...");
     try {
       const all = await fetchAllUsersEntriesForAI(true);
+      renderAiRangeChips();
       const parts = USERS.map((u) => `${u.label} ${Object.keys(all[u.id] || {}).length} 篇`);
       showToast(`已更新日記庫：${parts.join(" · ")}`);
     } catch (err) {
       showToast(`讀取失敗：${err.message}`, 4500);
     }
+  });
+  els.aiRangeFrom.addEventListener("change", (e) => {
+    state.aiRangeFrom = e.target.value;
+  });
+  els.aiRangeTo.addEventListener("change", (e) => {
+    state.aiRangeTo = e.target.value;
   });
   els.aiMessages.addEventListener("click", (e) => {
     const btn = e.target.closest(".ai-date-link");
@@ -3735,7 +3767,6 @@ function bindEvents() {
     state.entries = { ...state.entries, ...createSampleEntries() };
     saveLocalEntries();
     renderCalendar();
-    renderRecentList();
     renderEditor();
     if (state.view === "stats") renderStats();
     closeSettingsModal();
@@ -3747,7 +3778,6 @@ function bindEvents() {
     localStorage.setItem(STORAGE_KEYS.seeded, "1");
     saveLocalEntries();
     renderCalendar();
-    renderRecentList();
     renderEditor();
     if (state.view === "stats") renderStats();
     closeSettingsModal();
