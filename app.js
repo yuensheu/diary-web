@@ -5,7 +5,10 @@
 
 const STORAGE_KEYS = {
   theme: "mydiary_theme",
+  ambiance: "mydiary_ambiance_v1",
   entries: "mydiary_local_entries_v1",
+  summaries: "mydiary_local_summaries_v1",
+  seenNotes: "mydiary_seen_notes_v1",
   config: "mydiary_storage_config_v1",
   seeded: "mydiary_seeded_v1",
   user: "mydiary_current_user_v1",
@@ -27,6 +30,41 @@ const NOTES_MARKER = "<!-- diary-notes -->";
 const STICKIES_MARKER = "<!-- diary-stickies -->";
 const VALID_STICKY_COLORS = new Set(["yellow", "mint", "pink"]);
 const STICKY_COLLAPSE_CHARS = 120;
+
+const SEASON_ASSETS = {
+  spring: {
+    char: "春",
+    svg: '<svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.35"><path d="M16 26V13"/><path d="M16 17C16 10 21 6 26 6c0 6-4 11-10 11Z"/><path d="M16 20C16 14 11 10 6 10c0 6 4 10 10 10Z"/></svg>',
+    particleColor: "#78b87d",
+    particleShape: "border-radius: 75% 25% 75% 25%; width: 7px; height: 5px;",
+  },
+  summer: {
+    char: "夏",
+    svg: '<svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.35"><path d="M5 18c2.8-2.6 5.6-2.6 8.4 0s5.6 2.6 8.4 0 3.8-2.2 5.2-1.2"/><path d="M5 23c2.8-2.6 5.6-2.6 8.4 0s5.6 2.6 8.4 0 3.8-2.2 5.2-1.2"/><circle cx="21" cy="10" r="3.2"/></svg>',
+    particleColor: "#63a8e0",
+    particleShape: "border-radius: 50%; width: 5px; height: 5px; filter: blur(0.8px);",
+  },
+  autumn: {
+    char: "秋",
+    svg: '<svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.35"><path d="M16 26v-7"/><path d="M16 19C9 19 6 13 8 8c3 1 5.5 2.5 8 4.5 2.5-2 5-3.5 8-4.5 2 5-1 11-8 11Z"/><path d="M16 12.5V19"/></svg>',
+    particleColor: "#d68d4b",
+    particleShape: "border-radius: 60% 20% 60% 20%; width: 7px; height: 5px;",
+  },
+  winter: {
+    char: "冬",
+    svg: '<svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.35"><path d="M16 5v22M6.5 10.5l19 11M25.5 10.5l-19 11"/><path d="M13.5 7.5L16 10l2.5-2.5M13.5 24.5L16 22l2.5 2.5M8.5 14l2.5-.5.5-2.5M23.5 18l-2.5.5-.5 2.5"/></svg>',
+    particleColor: "#9ab0c9",
+    particleShape: "border-radius: 50%; width: 4px; height: 4px;",
+  },
+};
+
+function getSeasonFromDate(dateStr) {
+  const m = Number((dateStr || todayKey()).slice(5, 7));
+  if (m >= 3 && m <= 5) return "spring";
+  if (m >= 6 && m <= 8) return "summer";
+  if (m >= 9 && m <= 11) return "autumn";
+  return "winter";
+}
 
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 const DEPRECATED_GEMINI_MODELS = new Set([
@@ -379,10 +417,12 @@ async function ghRequest(config, path, options = {}) {
   return res.status === 204 ? null : res.json();
 }
 
-async function fetchUserEntriesFromGitHub(config, userId) {
+async function fetchUserDataFromGitHub(config, userId) {
   const branch = config.branch || "main";
   const entries = {};
+  const summaries = {};
   const userPrefixRegex = new RegExp(`^${userId}/(\\d{4})/(\\d{4}-\\d{2}-\\d{2})\\.md$`);
+  const summaryPrefixRegex = new RegExp(`^${userId}/(\\d{4})/(\\d{4}-\\d{2})-summary\\.md$`);
   const legacyRootRegex = /^(\d{4})\/(\d{4}-\d{2}-\d{2})\.md$/;
 
   try {
@@ -392,8 +432,8 @@ async function fetchUserEntriesFromGitHub(config, userId) {
     );
     const items = treeData.tree || [];
 
-    // 1. 該使用者的專屬資料夾檔案（例如 yuen/2026/2026-12-24.md）
     const userFiles = [];
+    const summaryFiles = [];
     const seenDates = new Set();
 
     items.forEach((item) => {
@@ -402,10 +442,14 @@ async function fetchUserEntriesFromGitHub(config, userId) {
       if (m) {
         seenDates.add(m[2]);
         userFiles.push({ path: item.path, dateStr: m[2], isLegacyRoot: false });
+        return;
+      }
+      const sm = item.path.match(summaryPrefixRegex);
+      if (sm) {
+        summaryFiles.push({ path: item.path, ym: sm[2] });
       }
     });
 
-    // 2. 舊版根目錄檔案（例如 2026/2026-01-01.md）自動歸屬給 yuen
     if (userId === LEGACY_ROOT_OWNER) {
       items.forEach((item) => {
         if (item.type !== "blob") return;
@@ -435,13 +479,68 @@ async function fetchUserEntriesFromGitHub(config, userId) {
         })
       );
     }
+
+    for (let i = 0; i < summaryFiles.length; i += batchSize) {
+      const batch = summaryFiles.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async (file) => {
+          const data = await ghRequest(
+            config,
+            `contents/${file.path}?ref=${encodeURIComponent(branch)}`
+          );
+          const raw = base64ToUtf8(data.content || "").trim();
+          summaries[file.ym] = {
+            ym: file.ym,
+            text: raw,
+            sha: data.sha,
+          };
+        })
+      );
+    }
   } catch (err) {
     if (err.status === 404 || err.status === 409) {
-      return {};
+      return { entries: {}, summaries: {} };
     }
     throw err;
   }
+  return { entries, summaries };
+}
+
+async function fetchUserEntriesFromGitHub(config, userId) {
+  const { entries } = await fetchUserDataFromGitHub(config, userId);
   return entries;
+}
+
+async function saveMonthlySummaryToGitHub(config, userId, ym, text, existingSha = null) {
+  const branch = config.branch || "main";
+  const year = ym.slice(0, 4);
+  const filePath = `${userId}/${year}/${ym}-summary.md`;
+  let sha = existingSha;
+
+  if (!sha) {
+    try {
+      const existing = await ghRequest(
+        config,
+        `contents/${filePath}?ref=${encodeURIComponent(branch)}`
+      );
+      sha = existing.sha;
+    } catch (err) {
+      if (err.status !== 404) throw err;
+    }
+  }
+
+  const payload = {
+    message: `summary(${userId}): update ${ym}`,
+    content: utf8ToBase64(text),
+    branch,
+  };
+  if (sha) payload.sha = sha;
+
+  const result = await ghRequest(config, `contents/${filePath}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+  return result.content.sha;
 }
 
 async function saveEntryToGitHub(config, userId, entry) {
@@ -522,13 +621,21 @@ async function deleteEntryFromGitHub(config, userId, entry) {
 // ---------- 應用程式狀態 ----------
 const state = {
   theme: "dark",
+  ambiance: true,
+  currentSeason: "winter",
   view: "write",
   currentUser: "yuen",
   selectedDate: todayKey(),
   calendarYear: new Date().getFullYear(),
   calendarMonth: new Date().getMonth(), // 0-indexed
   statsYear: new Date().getFullYear(),
-  entries: {}, // 目前使用者的日記 { "YYYY-MM-DD": { date, content, updatedAt, sha?, filePath?, isLegacyRoot? } }
+  summaryYm: todayKey().slice(0, 7),
+  summaryBusy: false,
+  searchFilter: "all",
+  entries: {}, // 目前使用者的日記
+  summaries: {}, // 目前使用者的每月溫柔小結 { "YYYY-MM": { ym, text, sha? } }
+  otdDismissedDate: null,
+  otdSelectedDate: null,
   config: {
     mode: "local",
     owner: "",
@@ -564,10 +671,22 @@ const els = {
   mobileMenuBtn: document.getElementById("mobileMenuBtn"),
   mobileDateTitle: document.getElementById("mobileDateTitle"),
   syncNowBtn: document.getElementById("syncNowBtn"),
+  ambianceToggle: document.getElementById("ambianceToggle"),
   themeToggle: document.getElementById("themeToggle"),
   mobileThemeToggle: document.getElementById("mobileThemeToggle"),
   themeIcon: document.getElementById("themeIcon"),
   settingsBtn: document.getElementById("settingsBtn"),
+  ambientParticles: document.getElementById("ambientParticles"),
+  seasonSeal: document.getElementById("seasonSeal"),
+  newNotesBanner: document.getElementById("newNotesBanner"),
+  newNotesText: document.getElementById("newNotesText"),
+  jumpNewNoteBtn: document.getElementById("jumpNewNoteBtn"),
+  dismissNewNotesBtn: document.getElementById("dismissNewNotesBtn"),
+  onThisDayCard: document.getElementById("onThisDayCard"),
+  otdYearPills: document.getElementById("otdYearPills"),
+  otdJumpBtn: document.getElementById("otdJumpBtn"),
+  otdDismissBtn: document.getElementById("otdDismissBtn"),
+  otdQuote: document.getElementById("otdQuote"),
   userPills: document.querySelectorAll(".user-pill"),
   storageBadge: document.getElementById("storageBadge"),
   storageBadgeText: document.getElementById("storageBadgeText"),
@@ -585,6 +704,7 @@ const els = {
   calendarGrid: document.getElementById("calendarGrid"),
   todayBtn: document.getElementById("todayBtn"),
   monthEntryCount: document.getElementById("monthEntryCount"),
+  openMonthSummaryBtn: document.getElementById("openMonthSummaryBtn"),
   recentList: document.getElementById("recentList"),
   selectedDateHeading: document.getElementById("selectedDateHeading"),
   selectedDateSub: document.getElementById("selectedDateSub"),
@@ -618,9 +738,14 @@ const els = {
   exportYearBtn: document.getElementById("exportYearBtn"),
   statTotalEntries: document.getElementById("statTotalEntries"),
   statTotalWords: document.getElementById("statTotalWords"),
+  summaryMetaText: document.getElementById("summaryMetaText"),
+  summaryMonthSelect: document.getElementById("summaryMonthSelect"),
+  generateSummaryBtn: document.getElementById("generateSummaryBtn"),
+  monthlySummaryBody: document.getElementById("monthlySummaryBody"),
   yearSummaryText: document.getElementById("yearSummaryText"),
   heatmapGrid: document.getElementById("heatmapGrid"),
   searchInput: document.getElementById("searchInput"),
+  searchFilterChips: document.querySelectorAll("#searchFilterChips .filter-chip"),
   searchCountText: document.getElementById("searchCountText"),
   searchResults: document.getElementById("searchResults"),
   settingsModal: document.getElementById("settingsModal"),
@@ -679,7 +804,14 @@ const els = {
   clearLocalBtn: document.getElementById("clearLocalBtn"),
 };
 
-// ---------- 主題（預設深色） ----------
+// ---------- 主題與四季氛圍 ----------
+function updateThemeColorMeta() {
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (!meta) return;
+  const bg = getComputedStyle(els.html).getPropertyValue("--bg-elevated").trim();
+  if (bg) meta.setAttribute("content", bg);
+}
+
 function applyTheme(theme) {
   state.theme = theme === "light" ? "light" : "dark";
   els.html.setAttribute("data-theme", state.theme);
@@ -687,6 +819,50 @@ function applyTheme(theme) {
   els.themeIcon.textContent = icon;
   els.mobileThemeToggle.textContent = icon;
   localStorage.setItem(STORAGE_KEYS.theme, state.theme);
+  requestAnimationFrame(updateThemeColorMeta);
+}
+
+function applyAmbiance(enabled) {
+  state.ambiance = Boolean(enabled);
+  els.html.setAttribute("data-ambiance", state.ambiance ? "on" : "off");
+  els.ambianceToggle.classList.toggle("dimmed", !state.ambiance);
+  els.ambianceToggle.title = state.ambiance
+    ? "四季光暈氛圍：開（點擊關閉）"
+    : "四季光暈氛圍：關（點擊開啟）";
+  localStorage.setItem(STORAGE_KEYS.ambiance, state.ambiance ? "on" : "off");
+  requestAnimationFrame(updateThemeColorMeta);
+}
+
+function renderSeasonalParticles(seasonKey) {
+  const cfg = SEASON_ASSETS[seasonKey] || SEASON_ASSETS.winter;
+  els.ambientParticles.innerHTML = "";
+  const positions = [3, 8, 13, 87, 92, 96];
+  positions.forEach((leftPct, i) => {
+    const dot = document.createElement("span");
+    dot.className = "ambient-particle";
+    dot.style.cssText = `
+      left: ${leftPct}%;
+      top: ${(i * 19) % 40}px;
+      background: ${cfg.particleColor};
+      ${cfg.particleShape}
+      animation-duration: ${12 + (i % 3) * 3}s;
+      animation-delay: -${i * 2.4}s;
+    `;
+    els.ambientParticles.appendChild(dot);
+  });
+}
+
+function applySeasonForDate(dateStr) {
+  const season = getSeasonFromDate(dateStr);
+  const changed = season !== state.currentSeason || !els.seasonSeal.innerHTML;
+  state.currentSeason = season;
+  els.html.setAttribute("data-season", season);
+  if (changed) {
+    const cfg = SEASON_ASSETS[season];
+    els.seasonSeal.innerHTML = `${cfg.svg}<span class="season-seal-char">${cfg.char}</span>`;
+    renderSeasonalParticles(season);
+    requestAnimationFrame(updateThemeColorMeta);
+  }
 }
 
 // ---------- 範例日記（僅供首次試玩體驗） ----------
@@ -784,6 +960,78 @@ function saveLocalEntries() {
   localStorage.setItem(STORAGE_KEYS.entries, JSON.stringify(all));
 }
 
+function readLocalSummariesAllUsers() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.summaries);
+    if (raw) return { yuen: {}, yayun: {}, ...JSON.parse(raw) };
+  } catch (_) {}
+  return { yuen: {}, yayun: {} };
+}
+
+function loadLocalSummaries() {
+  const all = readLocalSummariesAllUsers();
+  state.summaries = all[state.currentUser] || {};
+}
+
+function saveLocalSummaries() {
+  const all = readLocalSummariesAllUsers();
+  all[state.currentUser] = state.summaries;
+  localStorage.setItem(STORAGE_KEYS.summaries, JSON.stringify(all));
+}
+
+function readSeenNoteIds(userId) {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.seenNotes);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return new Set(Array.isArray(parsed[userId]) ? parsed[userId] : []);
+    }
+  } catch (_) {}
+  return new Set();
+}
+
+function markNotesSeen(userId, noteIds) {
+  if (!noteIds || noteIds.length === 0) return;
+  let parsed = {};
+  try {
+    parsed = JSON.parse(localStorage.getItem(STORAGE_KEYS.seenNotes) || "{}");
+  } catch (_) {}
+  const set = new Set(Array.isArray(parsed[userId]) ? parsed[userId] : []);
+  noteIds.forEach((id) => set.add(id));
+  parsed[userId] = Array.from(set);
+  localStorage.setItem(STORAGE_KEYS.seenNotes, JSON.stringify(parsed));
+}
+
+function getUnreadPartnerNotes() {
+  const seen = readSeenNoteIds(state.currentUser);
+  const unread = [];
+  const datesDesc = Object.keys(state.entries).sort().reverse();
+  datesDesc.forEach((dateStr) => {
+    const notes = state.entries[dateStr]?.notes;
+    if (!Array.isArray(notes)) return;
+    notes.forEach((n) => {
+      if (n.author && n.author !== state.currentUser && !seen.has(n.id)) {
+        unread.push({ date: dateStr, note: n });
+      }
+    });
+  });
+  return unread;
+}
+
+function renderNewNotesBanner() {
+  const unread = getUnreadPartnerNotes();
+  if (unread.length === 0) {
+    els.newNotesBanner.classList.add("hidden");
+    els.newNotesBanner.dataset.targetDate = "";
+    return;
+  }
+  const latest = unread[0];
+  const extra = unread.length > 1 ? `（共 ${unread.length} 則新批註）` : "";
+  els.newNotesText.textContent = `🌸 ${latest.note.author} 在 ${latest.date} 留了一則新批註${extra}`;
+  els.newNotesBanner.dataset.targetDate = latest.date;
+  els.newNotesBanner.classList.remove("hidden");
+}
+
 function updateUserUI() {
   els.userPills.forEach((pill) => {
     pill.classList.toggle("active", pill.dataset.user === state.currentUser);
@@ -810,20 +1058,25 @@ async function loadEntriesForCurrentUser() {
     updateStorageBadge();
     els.saveStatus.textContent = `同步 ${state.currentUser} 中...`;
     try {
-      state.entries = await fetchUserEntriesFromGitHub(state.config, state.currentUser);
+      const remote = await fetchUserDataFromGitHub(state.config, state.currentUser);
+      state.entries = remote.entries;
+      state.summaries = remote.summaries;
     } catch (err) {
       state.entries = {};
+      state.summaries = {};
       els.saveStatus.textContent = `GitHub 同步失敗：${err.message}`;
     }
   } else {
     state.config.mode = "local";
     loadLocalEntries();
+    loadLocalSummaries();
     updateStorageBadge();
   }
   state.loading = false;
   renderCalendar();
   renderRecentList();
   renderEditor();
+  renderNewNotesBanner();
   if (state.view === "stats") renderStats();
 }
 
@@ -1018,8 +1271,71 @@ function renderEditor() {
   state.expandedStickyIds = new Set();
   closeNoteComposer();
   closeStickyComposer();
+  applySeasonForDate(state.selectedDate);
   renderNotes();
   renderStickies();
+  renderOnThisDay();
+
+  // 看過這一天的對方新批註即自動標記為已讀
+  if (entry && Array.isArray(entry.notes)) {
+    const partnerIds = entry.notes
+      .filter((n) => n.author && n.author !== state.currentUser)
+      .map((n) => n.id);
+    if (partnerIds.length > 0) {
+      markNotesSeen(state.currentUser, partnerIds);
+    }
+  }
+  renderNewNotesBanner();
+}
+
+function renderOnThisDay() {
+  if (state.otdDismissedDate === state.selectedDate) {
+    els.onThisDayCard.classList.add("hidden");
+    return;
+  }
+
+  const mmdd = state.selectedDate.slice(5);
+  const currentYear = Number(state.selectedDate.slice(0, 4));
+  const pastMatches = Object.keys(state.entries)
+    .filter((d) => {
+      if (d.slice(5) !== mmdd) return false;
+      const y = Number(d.slice(0, 4));
+      const e = state.entries[d];
+      return y < currentYear && e && (e.content || "").trim().length > 0;
+    })
+    .sort()
+    .reverse();
+
+  if (pastMatches.length === 0) {
+    els.onThisDayCard.classList.add("hidden");
+    state.otdSelectedDate = null;
+    return;
+  }
+
+  if (!state.otdSelectedDate || !pastMatches.includes(state.otdSelectedDate)) {
+    state.otdSelectedDate = pastMatches[0];
+  }
+
+  els.otdYearPills.innerHTML = "";
+  pastMatches.forEach((d) => {
+    const y = Number(d.slice(0, 4));
+    const diff = currentYear - y;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `otd-year-btn${d === state.otdSelectedDate ? " active" : ""}`;
+    btn.textContent = `${diff} 年前 (${y})`;
+    btn.addEventListener("click", () => {
+      state.otdSelectedDate = d;
+      renderOnThisDay();
+    });
+    els.otdYearPills.appendChild(btn);
+  });
+
+  const targetEntry = state.entries[state.otdSelectedDate];
+  const cleanText = (targetEntry.content || "").trim().replace(/\s+/g, " ");
+  const excerpt = cleanText.length > 110 ? `${cleanText.slice(0, 110)}……` : cleanText;
+  els.otdQuote.textContent = `「${excerpt}」`;
+  els.onThisDayCard.classList.remove("hidden");
 }
 
 function getNotesForSelectedDate() {
@@ -1844,8 +2160,174 @@ function renderStats() {
     .map((y) => `<option value="${y}" ${y === state.statsYear ? "selected" : ""}>${y} 年</option>`)
     .join("");
 
+  renderMonthlySummary();
   renderHeatmap(state.statsYear);
   renderSearchResults();
+}
+
+// ---------- 每月溫柔小結 ----------
+function renderMonthlySummary() {
+  const monthCounts = {};
+  Object.keys(state.entries).forEach((d) => {
+    const ym = d.slice(0, 7);
+    monthCounts[ym] = (monthCounts[ym] || 0) + 1;
+  });
+  Object.keys(state.summaries).forEach((ym) => {
+    if (!monthCounts[ym]) monthCounts[ym] = 0;
+  });
+
+  const currentYm = todayKey().slice(0, 7);
+  if (!(currentYm in monthCounts)) monthCounts[currentYm] = 0;
+
+  const months = Object.keys(monthCounts).sort().reverse();
+  if (!months.includes(state.summaryYm)) {
+    state.summaryYm = months[0];
+  }
+
+  els.summaryMonthSelect.innerHTML = months
+    .map((ym) => {
+      const [y, m] = ym.split("-");
+      const count = monthCounts[ym] || 0;
+      const hasSaved = Boolean(state.summaries[ym]?.text);
+      const tag = hasSaved ? " ✉️" : "";
+      return `<option value="${ym}" ${ym === state.summaryYm ? "selected" : ""}>${y}年${Number(m)}月 (${count}篇)${tag}</option>`;
+    })
+    .join("");
+
+  const ym = state.summaryYm;
+  const count = monthCounts[ym] || 0;
+  const saved = state.summaries[ym];
+  const [y, m] = ym.split("-");
+  els.summaryMetaText.textContent = `${y} 年 ${Number(m)} 月 · ${state.currentUser}（${count} 篇日記）`;
+
+  els.generateSummaryBtn.disabled = state.summaryBusy;
+  if (state.summaryBusy) {
+    els.generateSummaryBtn.textContent = "撰寫中...";
+    els.monthlySummaryBody.innerHTML =
+      '<div class="monthly-summary-empty">正在溫柔閱讀這個月的日記並整理回顧信...</div>';
+    return;
+  }
+
+  if (saved && saved.text) {
+    els.generateSummaryBtn.textContent = "🔄 重新生成";
+    els.monthlySummaryBody.innerHTML = formatAiReplyHtml(saved.text);
+  } else {
+    els.generateSummaryBtn.textContent = "✨ 生成小結";
+    els.monthlySummaryBody.innerHTML =
+      count > 0
+        ? `<div class="monthly-summary-empty">還沒有生成 ${y} 年 ${Number(m)} 月的小結，點右上角「✨ 生成小結」讓 Gemini 幫你寫一封這個月的回顧信。</div>`
+        : `<div class="monthly-summary-empty">${y} 年 ${Number(m)} 月目前還沒有日記。</div>`;
+  }
+}
+
+async function generateMonthlySummary() {
+  if (state.summaryBusy) return;
+  const ym = state.summaryYm;
+  const monthDates = Object.keys(state.entries)
+    .filter((d) => d.startsWith(ym))
+    .sort();
+
+  if (monthDates.length === 0) {
+    showToast("這個月份目前還沒有日記可以小結。");
+    return;
+  }
+
+  const apiKey = (state.aiConfig.apiKey || "").trim();
+  if (!apiKey) {
+    showToast("請先到 ⚙️ 設定填入 Gemini API Key");
+    openSettingsModal();
+    return;
+  }
+
+  const [y, m] = ym.split("-");
+  const monthEntriesText = monthDates
+    .map((d) => {
+      const e = state.entries[d];
+      const notesPart =
+        Array.isArray(e.notes) && e.notes.length > 0
+          ? "\n" +
+            e.notes
+              .map((n) => `[批註 | ${n.author} | ${n.date || ""}] ${n.text}`)
+              .join("\n")
+          : "";
+      const stickiesPart =
+        Array.isArray(e.stickies) && e.stickies.length > 0
+          ? "\n" + e.stickies.map((s) => `[便利貼] ${s.text}`).join("\n")
+          : "";
+      return `[${d}]\n${(e.content || "").trim()}${notesPart}${stickiesPart}`;
+    })
+    .join("\n\n");
+
+  const model = state.aiConfig.model || DEFAULT_GEMINI_MODEL;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  state.summaryBusy = true;
+  renderMonthlySummary();
+
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [
+            {
+              text: [
+                "你是一位溫暖、細膩且克制的日記回顧作者，請一律使用繁體中文，語氣像朋友寫給日記主人的手寫短箋，避免制式報告口吻。",
+                "結構建議：",
+                "1. 先用 2～3 句溫柔概括這個月的整體生活節奏與心情變化。",
+                "2. 挑出 2～4 個最值得記住的片段，每段開頭附上該天精確日期（YYYY-MM-DD 格式）。",
+                "3. 最後用一句溫暖的短句作結。總字數控制在 180～280 字左右，嚴格忠於日記原文不捏造。",
+              ].join("\n"),
+            },
+          ],
+        },
+        contents: [
+          {
+            role: "user",
+            parts: [
+              {
+                text: `請幫 ${state.currentUser} 寫一封 ${y} 年 ${Number(m)} 月的溫柔月小結（共 ${monthDates.length} 篇日記）：\n\n${monthEntriesText}`,
+              },
+            ],
+          },
+        ],
+        generationConfig: { temperature: 0.5 },
+      }),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `HTTP ${res.status}`);
+    }
+    const summaryText = (data.candidates?.[0]?.content?.parts || [])
+      .map((p) => p.text || "")
+      .join("")
+      .trim();
+    if (!summaryText) throw new Error("Gemini 沒有回傳內容");
+
+    let savedSha = state.summaries[ym]?.sha || null;
+    if (state.config.mode === "github") {
+      savedSha = await saveMonthlySummaryToGitHub(
+        state.config,
+        state.currentUser,
+        ym,
+        summaryText,
+        savedSha
+      );
+    }
+
+    state.summaries[ym] = { ym, text: summaryText, sha: savedSha };
+    if (state.config.mode === "local") {
+      saveLocalSummaries();
+    }
+    showToast(`✨ 已完成並保存 ${y} 年 ${Number(m)} 月小結`);
+  } catch (err) {
+    showToast(`生成小結失敗：${err.message}`, 4500);
+  } finally {
+    state.summaryBusy = false;
+    renderMonthlySummary();
+  }
 }
 
 function renderHeatmap(year) {
@@ -1887,22 +2369,39 @@ function renderHeatmap(year) {
   els.yearSummaryText.textContent = `${year} 年共寫了 ${yearEntries} 天`;
 }
 
+function highlightMatchHtml(text, query) {
+  const safe = escapeHtml(text || "");
+  if (!query) return safe;
+  const escapedQ = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return safe.replace(new RegExp(`(${escapedQ})`, "gi"), '<mark class="search-hit">$1</mark>');
+}
+
 function renderSearchResults() {
   const q = els.searchInput.value.trim().toLowerCase();
+  const filter = state.searchFilter || "all";
   const allDates = Object.keys(state.entries).sort().reverse();
+
   const matches = allDates.filter((d) => {
-    if (!q) return true;
     const e = state.entries[d];
-    const notesHit =
-      Array.isArray(e.notes) &&
-      e.notes.some(
-        (n) =>
-          (n.text || "").toLowerCase().includes(q) ||
-          (n.author || "").toLowerCase().includes(q)
-      );
-    const stickiesHit =
-      Array.isArray(e.stickies) &&
-      e.stickies.some((s) => (s.text || "").toLowerCase().includes(q));
+    const notes = Array.isArray(e.notes) ? e.notes : [];
+    const stickies = Array.isArray(e.stickies) ? e.stickies : [];
+
+    // 1. 類別篩選條件
+    if (filter === "has-notes" && notes.length === 0) return false;
+    if (filter === "notes-yayun" && !notes.some((n) => n.author === "yayun")) return false;
+    if (filter === "notes-yuen" && !notes.some((n) => n.author === "yuen")) return false;
+    if (filter === "has-stickies" && stickies.length === 0) return false;
+
+    // 2. 關鍵字條件
+    if (!q) return true;
+    const notesHit = notes.some(
+      (n) =>
+        (n.text || "").toLowerCase().includes(q) ||
+        (n.author || "").toLowerCase().includes(q)
+    );
+    const stickiesHit = stickies.some((s) =>
+      (s.text || "").toLowerCase().includes(q)
+    );
     return (
       d.includes(q) ||
       (e.content || "").toLowerCase().includes(q) ||
@@ -1911,39 +2410,110 @@ function renderSearchResults() {
     );
   });
 
-  els.searchCountText.textContent = q
-    ? `找到 ${matches.length} 篇符合「${q}」的日記`
-    : `共 ${matches.length} 篇日記`;
+  const filterLabels = {
+    all: "",
+    "has-notes": "有批註",
+    "notes-yayun": "yayun 批註",
+    "notes-yuen": "yuen 批註",
+    "has-stickies": "有便利貼",
+  };
+  const fLabel = filterLabels[filter] || "";
+  if (q && fLabel) {
+    els.searchCountText.textContent = `「${fLabel}」中符合「${q}」共 ${matches.length} 篇`;
+  } else if (q) {
+    els.searchCountText.textContent = `找到 ${matches.length} 篇符合「${q}」的日記`;
+  } else if (fLabel) {
+    els.searchCountText.textContent = `「${fLabel}」共 ${matches.length} 篇`;
+  } else {
+    els.searchCountText.textContent = `共 ${matches.length} 篇日記`;
+  }
 
   els.searchResults.innerHTML = "";
   if (matches.length === 0) {
     const empty = document.createElement("div");
     empty.className = "muted-text";
     empty.style.fontSize = "0.86rem";
-    empty.textContent = "沒有符合的日記。";
+    empty.textContent = "沒有符合條件的日記。";
     els.searchResults.appendChild(empty);
     return;
   }
 
-  matches.slice(0, 50).forEach((d) => {
+  matches.slice(0, 60).forEach((d) => {
     const e = state.entries[d];
+    const notes = Array.isArray(e.notes) ? e.notes : [];
+    const stickies = Array.isArray(e.stickies) ? e.stickies : [];
+
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "search-item";
-    const noteCount = Array.isArray(e.notes) ? e.notes.length : 0;
-    const stickyCount = Array.isArray(e.stickies) ? e.stickies.length : 0;
+
     const metaParts = [`${countChars(e.content)} 字`];
-    if (noteCount > 0) metaParts.push(`✏️ ${noteCount} 則註解`);
-    if (stickyCount > 0) metaParts.push(`📌 ${stickyCount} 張便利貼`);
-    const metaRight = metaParts.join(" · ");
+    if (notes.length > 0) metaParts.push(`✏️ ${notes.length} 則批註`);
+    if (stickies.length > 0) metaParts.push(`📌 ${stickies.length} 張便利貼`);
+
     btn.innerHTML = `
       <div class="search-item-head">
-        <span>${d}</span>
-        <span>${metaRight}</span>
+        <span>${highlightMatchHtml(d, q)}</span>
+        <span>${metaParts.join(" · ")}</span>
       </div>
       <div class="search-item-snippet"></div>
     `;
-    btn.querySelector(".search-item-snippet").textContent = e.content || "";
+    btn.querySelector(".search-item-snippet").innerHTML = highlightMatchHtml(
+      e.content || "（無正文）",
+      q
+    );
+
+    // 若篩選批註／便利貼，或關鍵字命中其中內容，直接秀出預覽片段
+    const extras = document.createElement("div");
+    extras.className = "search-item-extras";
+
+    const showNotes =
+      filter === "has-notes" ||
+      filter === "notes-yayun" ||
+      filter === "notes-yuen" ||
+      (q && notes.some((n) => (n.text || "").toLowerCase().includes(q)));
+
+    if (showNotes && notes.length > 0) {
+      const relevantNotes = notes.filter((n) => {
+        if (filter === "notes-yayun" && n.author !== "yayun") return false;
+        if (filter === "notes-yuen" && n.author !== "yuen") return false;
+        if (q && !(n.text || "").toLowerCase().includes(q) && filter === "all") return false;
+        return true;
+      });
+      relevantNotes.slice(0, 2).forEach((n) => {
+        const color = VALID_NOTE_COLORS.has(n.color)
+          ? n.color
+          : DEFAULT_NOTE_COLOR_BY_AUTHOR[n.author] || "rose";
+        const row = document.createElement("div");
+        row.className = `search-note-preview ink-${color}`;
+        const snippet = n.text.length > 80 ? `${n.text.slice(0, 80)}…` : n.text;
+        row.innerHTML = `<strong>${escapeHtml(n.author)}</strong>${n.date ? ` (${escapeHtml(n.date)})` : ""}：${highlightMatchHtml(snippet, q)}`;
+        extras.appendChild(row);
+      });
+    }
+
+    const showStickies =
+      filter === "has-stickies" ||
+      (q && stickies.some((s) => (s.text || "").toLowerCase().includes(q)));
+
+    if (showStickies && stickies.length > 0) {
+      const relevantStickies = stickies.filter(
+        (s) => !q || filter === "has-stickies" || (s.text || "").toLowerCase().includes(q)
+      );
+      relevantStickies.slice(0, 2).forEach((s) => {
+        const color = VALID_STICKY_COLORS.has(s.color) ? s.color : "yellow";
+        const row = document.createElement("div");
+        row.className = `search-sticky-preview sn-${color}`;
+        const snippet = s.text.length > 80 ? `${s.text.slice(0, 80)}…` : s.text;
+        row.innerHTML = `📌 ${highlightMatchHtml(snippet, q)}`;
+        extras.appendChild(row);
+      });
+    }
+
+    if (extras.children.length > 0) {
+      btn.appendChild(extras);
+    }
+
     btn.addEventListener("click", () => {
       switchView("write");
       selectDate(d);
@@ -2559,6 +3129,36 @@ function bindEvents() {
   const toggleTheme = () => applyTheme(state.theme === "dark" ? "light" : "dark");
   els.themeToggle.addEventListener("click", toggleTheme);
   els.mobileThemeToggle.addEventListener("click", toggleTheme);
+  els.ambianceToggle.addEventListener("click", () => applyAmbiance(!state.ambiance));
+
+  // 新批註提醒與那年今日互動
+  els.jumpNewNoteBtn.addEventListener("click", () => {
+    const targetDate = els.newNotesBanner.dataset.targetDate;
+    if (targetDate) {
+      selectDate(targetDate);
+    }
+  });
+  els.dismissNewNotesBtn.addEventListener("click", () => {
+    const unreadIds = getUnreadPartnerNotes().map((x) => x.note.id);
+    markNotesSeen(state.currentUser, unreadIds);
+    renderNewNotesBanner();
+  });
+  els.otdJumpBtn.addEventListener("click", () => {
+    if (state.otdSelectedDate) {
+      selectDate(state.otdSelectedDate);
+    }
+  });
+  els.otdDismissBtn.addEventListener("click", () => {
+    state.otdDismissedDate = state.selectedDate;
+    renderOnThisDay();
+  });
+  els.openMonthSummaryBtn.addEventListener("click", () => {
+    const ym = `${state.calendarYear}-${String(state.calendarMonth + 1).padStart(2, "0")}`;
+    state.summaryYm = ym;
+    switchView("stats");
+    closeMobileSidebar();
+    els.mainContent.scrollTo({ top: 0, behavior: "smooth" });
+  });
 
   els.syncNowBtn.addEventListener("click", async () => {
     if (state.dirty) await saveCurrentEntry();
@@ -2792,7 +3392,28 @@ function bindEvents() {
     state.statsYear = Number(e.target.value);
     renderHeatmap(state.statsYear);
   });
+  els.summaryMonthSelect.addEventListener("change", (e) => {
+    state.summaryYm = e.target.value;
+    renderMonthlySummary();
+  });
+  els.generateSummaryBtn.addEventListener("click", generateMonthlySummary);
+  els.monthlySummaryBody.addEventListener("click", (e) => {
+    const btn = e.target.closest(".ai-date-link");
+    if (btn && btn.dataset.jumpDate) {
+      switchView("write");
+      selectDate(btn.dataset.jumpDate);
+    }
+  });
   els.searchInput.addEventListener("input", renderSearchResults);
+  els.searchFilterChips.forEach((chip) => {
+    chip.addEventListener("click", () => {
+      state.searchFilter = chip.dataset.filter || "all";
+      els.searchFilterChips.forEach((c) =>
+        c.classList.toggle("active", c.dataset.filter === state.searchFilter)
+      );
+      renderSearchResults();
+    });
+  });
   els.exportYearBtn.addEventListener("click", exportYearMarkdown);
 
   // 設定彈窗
@@ -2811,6 +3432,7 @@ function bindEvents() {
         state.config.mode = "local";
         saveLocalConfig();
         loadLocalEntries();
+        loadLocalSummaries();
         updateStorageBadge();
         renderCalendar();
         renderRecentList();
@@ -2837,9 +3459,10 @@ function bindEvents() {
 
     try {
       const nextConfig = { mode: "github", owner, repo, branch, token };
-      const remoteEntries = await fetchUserEntriesFromGitHub(nextConfig, state.currentUser);
+      const remote = await fetchUserDataFromGitHub(nextConfig, state.currentUser);
       state.config = nextConfig;
-      state.entries = remoteEntries;
+      state.entries = remote.entries;
+      state.summaries = remote.summaries;
       state.aiDiaryCache = null;
       saveLocalConfig();
       updateStorageBadge();
@@ -2847,9 +3470,10 @@ function bindEvents() {
       renderCalendar();
       renderRecentList();
       renderEditor();
+      renderNewNotesBanner();
       if (state.view === "stats") renderStats();
       els.githubStatusMsg.className = "status-msg ok";
-      els.githubStatusMsg.textContent = `連線成功！共讀取 ${state.currentUser} 的 ${Object.keys(remoteEntries).length} 篇日記。`;
+      els.githubStatusMsg.textContent = `連線成功！共讀取 ${state.currentUser} 的 ${Object.keys(remote.entries).length} 篇日記。`;
     } catch (err) {
       els.githubStatusMsg.className = "status-msg error";
       els.githubStatusMsg.textContent = `連線失敗：${err.message}`;
@@ -2881,6 +3505,7 @@ function bindEvents() {
     saveLocalConfig();
     els.ghToken.value = "";
     loadLocalEntries();
+    loadLocalSummaries();
     updateStorageBadge();
     renderCalendar();
     renderRecentList();
@@ -3133,6 +3758,10 @@ function bindEvents() {
 async function init() {
   const savedTheme = localStorage.getItem(STORAGE_KEYS.theme) || "dark";
   applyTheme(savedTheme);
+
+  const savedAmbiance = localStorage.getItem(STORAGE_KEYS.ambiance);
+  applyAmbiance(savedAmbiance !== "off");
+  applySeasonForDate(state.selectedDate);
 
   const savedUser = localStorage.getItem(STORAGE_KEYS.user);
   if (USERS.some((u) => u.id === savedUser)) {

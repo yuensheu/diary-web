@@ -1,0 +1,15 @@
+{
+  "name": "我的日記",
+  "short_name": "我的日記",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#111215",
+  "theme_color": "#1a1c21",
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

@@ -4,6 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>我的日記</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="apple-touch-icon" href="favicon.svg" />
+  <link rel="manifest" href="manifest.json" />
+  <meta name="theme-color" content="#1a1c21" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=LXGW+WenKai+TC:wght@400;700&display=swap" rel="stylesheet" />
@@ -21,6 +25,9 @@
         <div class="header-actions">
           <button id="syncNowBtn" class="icon-btn hidden" title="重新從 GitHub 同步" aria-label="重新同步">
             🔄
+          </button>
+          <button id="ambianceToggle" class="icon-btn" title="開啟／關閉四季光暈與氛圍特效" aria-label="切換四季氛圍">
+            💡
           </button>
           <button id="themeToggle" class="icon-btn" title="切換亮色／深色模式" aria-label="切換主題">
             <span id="themeIcon">☀️</span>
@@ -70,6 +77,7 @@
         <div id="calendarGrid" class="calendar-grid"></div>
         <div class="calendar-footer">
           <span id="monthEntryCount" class="muted-text">本月 0 篇</span>
+          <button id="openMonthSummaryBtn" type="button" class="text-btn">✉️ 月小結</button>
         </div>
       </section>
 
@@ -90,11 +98,39 @@
 
     <!-- 主內容區 -->
     <main class="main-content">
+      <!-- 外圍季節微弱慢飄粒子（不進入紙頁文字區） -->
+      <div id="ambientParticles" class="ambient-particles" aria-hidden="true"></div>
+
       <!-- 寫日記視圖 -->
       <section id="viewWrite" class="view active">
+        <!-- 對方新批註的溫柔提醒（有未讀新批註時才出現） -->
+        <div id="newNotesBanner" class="new-notes-banner hidden" role="status">
+          <span id="newNotesText"></span>
+          <div class="new-notes-actions">
+            <button id="jumpNewNoteBtn" type="button" class="new-note-go-btn">去看看 →</button>
+            <button id="dismissNewNotesBtn" type="button" class="new-note-close-btn" aria-label="關閉提醒">✕</button>
+          </div>
+        </div>
+
         <div class="write-workspace">
-          <div class="paper-stage" id="paperStage">
-          <div class="editor-container paper-sheet" id="paperSheet">
+          <div class="paper-column">
+            <!-- 那年今日回憶卡（往年同月同日有日記時才出現） -->
+            <div id="onThisDayCard" class="on-this-day-card hidden">
+              <div class="otd-header">
+                <div class="otd-left">
+                  <span class="otd-title">🕰️ 那年今日</span>
+                  <div id="otdYearPills" class="otd-year-pills"></div>
+                </div>
+                <div class="otd-right">
+                  <button id="otdJumpBtn" type="button" class="text-btn">翻去那一天 →</button>
+                  <button id="otdDismissBtn" type="button" class="note-mini-btn" aria-label="收起那年今日">✕</button>
+                </div>
+              </div>
+              <div id="otdQuote" class="otd-quote"></div>
+            </div>
+
+            <div class="paper-stage" id="paperStage">
+              <div class="editor-container paper-sheet" id="paperSheet">
             <div class="editor-topbar">
               <div class="date-block">
                 <div class="date-heading" id="selectedDateHeading">2026 年 12 月 24 日</div>
@@ -173,8 +209,11 @@
             <div class="editor-footer">
               <span id="wordCount" class="muted-text">0 字</span>
             </div>
+            <!-- 紙頁右下角極淡季節浮水印 -->
+            <div id="seasonSeal" class="season-seal" aria-hidden="true"></div>
           </div>
           <div class="paper-flip-layer" id="paperFlipLayer" aria-hidden="true"></div>
+        </div>
         </div>
 
         <!-- 右側便利貼區 -->
@@ -235,6 +274,21 @@
             </div>
           </div>
 
+          <!-- 每月溫柔小結 -->
+          <div class="panel-card monthly-summary-card">
+            <div class="panel-head monthly-summary-head">
+              <div>
+                <h3>✉️ 每月溫柔小結</h3>
+                <span id="summaryMetaText" class="muted-text summary-meta"></span>
+              </div>
+              <div class="summary-controls">
+                <select id="summaryMonthSelect" class="select-input sm" aria-label="選擇小結月份"></select>
+                <button id="generateSummaryBtn" type="button" class="primary-btn">✨ 生成小結</button>
+              </div>
+            </div>
+            <div id="monthlySummaryBody" class="monthly-summary-body"></div>
+          </div>
+
           <!-- 年度熱力圖 -->
           <div class="panel-card">
             <div class="panel-head">
@@ -244,7 +298,7 @@
             <div id="heatmapGrid" class="heatmap-grid" aria-label="年度寫作熱力圖"></div>
           </div>
 
-          <!-- 關鍵字搜尋 -->
+          <!-- 關鍵字與分類搜尋 -->
           <div class="panel-card">
             <div class="panel-head">
               <h3>搜尋日記</h3>
@@ -254,8 +308,15 @@
               type="search"
               id="searchInput"
               class="text-input"
-              placeholder="搜尋日記內容或日期（例如：老婆、拉麵、2026-12）..."
+              placeholder="搜尋日記、批註、便利貼或日期..."
             />
+            <div id="searchFilterChips" class="search-filter-chips" role="group" aria-label="搜尋篩選條件">
+              <button type="button" class="filter-chip active" data-filter="all">全部</button>
+              <button type="button" class="filter-chip" data-filter="has-notes">✏️ 有批註</button>
+              <button type="button" class="filter-chip" data-filter="notes-yayun">🌸 yayun 批註</button>
+              <button type="button" class="filter-chip" data-filter="notes-yuen">🔵 yuen 批註</button>
+              <button type="button" class="filter-chip" data-filter="has-stickies">📌 有便利貼</button>
+            </div>
             <div id="searchResults" class="search-results"></div>
           </div>
         </div>
