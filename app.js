@@ -3079,18 +3079,33 @@ function openUnlockPairModal(envelope) {
   setTimeout(() => els.unlockPinInput.focus(), 80);
 }
 
-function tryApplyPairingFromHash() {
-  const hash = location.hash || "";
-  if (!hash.startsWith("#pair=") && !hash.startsWith("#epair=")) return false;
-
-  const isEncrypted = hash.startsWith("#epair=");
-  const encoded = hash.slice(isEncrypted ? "#epair=".length : "#pair=".length);
-
-  // 立刻從網址列移除配對片段，避免留在瀏覽紀錄或截圖中
+function clearPairingParamsFromUrl() {
   try {
-    history.replaceState(null, "", `${location.pathname}${location.search}`);
+    history.replaceState(null, "", `${location.pathname}`);
   } catch (_) {
     location.hash = "";
+  }
+}
+
+function tryApplyPairingFromUrl() {
+  const params = new URLSearchParams(location.search || "");
+  const queryEpair = params.get("epair");
+  const hash = location.hash || "";
+
+  let isEncrypted = false;
+  let encoded = "";
+
+  if (queryEpair) {
+    isEncrypted = true;
+    encoded = queryEpair.trim();
+  } else if (hash.startsWith("#epair=")) {
+    isEncrypted = true;
+    encoded = decodeURIComponent(hash.slice("#epair=".length)).trim();
+  } else if (hash.startsWith("#pair=")) {
+    isEncrypted = false;
+    encoded = decodeURIComponent(hash.slice("#pair=".length)).trim();
+  } else {
+    return false;
   }
 
   if (isEncrypted) {
@@ -3099,14 +3114,18 @@ function tryApplyPairingFromHash() {
       if (!envelope || !envelope.s || !envelope.iv || !envelope.c || !envelope.exp) {
         throw new Error("加密連結格式不正確");
       }
+      // 尚未解鎖前不先清掉網址，避免對方從 LINE 內建瀏覽器切換到 Safari/Chrome 時遺失配對碼
       openUnlockPairModal(envelope);
       return true;
     } catch (err) {
+      clearPairingParamsFromUrl();
       showToast(`加密配對連結無效：${err.message}`, 4500);
       return false;
     }
   }
 
+  // 明文現場 QR Code：立刻清除網址列片段
+  clearPairingParamsFromUrl();
   try {
     const data = JSON.parse(fromBase64Url(encoded));
     applyDecodedPairingData(data);
@@ -3565,7 +3584,8 @@ function bindEvents() {
       els.githubStatusMsg.textContent = "正在以 AES-256 加密產生限時連結...";
 
       const envelope = await encryptPairingPayload(payload, pin, expiresAt);
-      const encUrl = `${baseUrl}#epair=${toBase64Url(JSON.stringify(envelope))}`;
+      // 加上 openExternalBrowser=1 讓 LINE 直接用外部 Safari/Chrome 開啟，且使用 query 參數避免被 LINE 吃掉 #hash
+      const encUrl = `${baseUrl}?openExternalBrowser=1&epair=${toBase64Url(JSON.stringify(envelope))}`;
       lastGeneratedEncUrl = encUrl;
       lastGeneratedEncPin = pin;
 
@@ -3657,6 +3677,7 @@ function bindEvents() {
     try {
       const data = await decryptPairingEnvelope(pendingEncryptedEnvelope, pin);
       applyDecodedPairingData(data);
+      clearPairingParamsFromUrl();
       closeUnlockPairModal();
       await loadEntriesForCurrentUser();
       showToast(`✅ 配對成功！歡迎 ${state.currentUser}，已自動同步日記`, 4500);
@@ -3801,8 +3822,8 @@ async function init() {
 
   loadLocalConfig();
   loadAiConfig();
-  tryApplyPairingFromHash();
   bindEvents();
+  tryApplyPairingFromUrl();
   await loadEntriesForCurrentUser();
 }
 
