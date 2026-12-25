@@ -12,6 +12,7 @@ const STORAGE_KEYS = {
   config: "mydiary_storage_config_v1",
   seeded: "mydiary_seeded_v1",
   user: "mydiary_current_user_v1",
+  deviceOwner: "mydiary_device_owner_v1",
   aiConfig: "mydiary_ai_config_v1",
 };
 
@@ -624,7 +625,8 @@ const state = {
   ambiance: true,
   currentSeason: "winter",
   view: "write",
-  currentUser: "yuen",
+  deviceOwner: "yuen", // 這台裝置的主人（我是誰）
+  currentUser: "yuen", // 目前正在看／寫誰的日記
   selectedDate: todayKey(),
   calendarYear: new Date().getFullYear(),
   calendarMonth: new Date().getMonth(), // 0-indexed
@@ -750,6 +752,7 @@ const els = {
   searchResults: document.getElementById("searchResults"),
   settingsModal: document.getElementById("settingsModal"),
   closeSettingsBtn: document.getElementById("closeSettingsBtn"),
+  ownerPills: document.querySelectorAll(".owner-pill"),
   modeRadios: document.querySelectorAll('input[name="storageMode"]'),
   githubConfigFields: document.getElementById("githubConfigFields"),
   ghOwner: document.getElementById("ghOwner"),
@@ -1006,15 +1009,23 @@ function markNotesSeen(userId, noteIds) {
   localStorage.setItem(STORAGE_KEYS.seenNotes, JSON.stringify(parsed));
 }
 
+function updateDeviceOwnerUI() {
+  els.ownerPills.forEach((pill) => {
+    pill.classList.toggle("active", pill.dataset.owner === state.deviceOwner);
+  });
+}
+
 function getUnreadPartnerNotes() {
-  const seen = readSeenNoteIds(state.currentUser);
+  // 只在瀏覽「自己（裝置主人）」的日記時檢查對方留下的未讀批註
+  if (state.currentUser !== state.deviceOwner) return [];
+  const seen = readSeenNoteIds(state.deviceOwner);
   const unread = [];
   const datesDesc = Object.keys(state.entries).sort().reverse();
   datesDesc.forEach((dateStr) => {
     const notes = state.entries[dateStr]?.notes;
     if (!Array.isArray(notes)) return;
     notes.forEach((n) => {
-      if (n.author && n.author !== state.currentUser && !seen.has(n.id)) {
+      if (n.author && n.author !== state.deviceOwner && !seen.has(n.id)) {
         unread.push({ date: dateStr, note: n });
       }
     });
@@ -1225,13 +1236,13 @@ function renderEditor() {
   renderStickies();
   renderOnThisDay();
 
-  // 看過這一天的對方新批註即自動標記為已讀
-  if (entry && Array.isArray(entry.notes)) {
+  // 只有在看自己（裝置主人）的日記時，看過該天對方的批註才標記為已讀
+  if (state.currentUser === state.deviceOwner && entry && Array.isArray(entry.notes)) {
     const partnerIds = entry.notes
-      .filter((n) => n.author && n.author !== state.currentUser)
+      .filter((n) => n.author && n.author !== state.deviceOwner)
       .map((n) => n.id);
     if (partnerIds.length > 0) {
-      markNotesSeen(state.currentUser, partnerIds);
+      markNotesSeen(state.deviceOwner, partnerIds);
     }
   }
   renderNewNotesBanner();
@@ -1324,8 +1335,8 @@ function openNoteComposer(editNote = null) {
     els.noteComposerDateHint.textContent = editNote.date ? `註解日期：${editNote.date}` : "";
   } else {
     state.editingNoteId = null;
-    // 預設帶入另一位或目前使用者皆可一鍵切換：看別人日記時自然可選自己
-    state.noteComposerAuthor = state.currentUser;
+    // 永遠預設帶入「這台裝置的主人（我是誰）」作為署名與墨水色
+    state.noteComposerAuthor = state.deviceOwner;
     state.noteComposerColor = DEFAULT_NOTE_COLOR_BY_AUTHOR[state.noteComposerAuthor] || "blue";
     els.noteComposerInput.value = "";
     els.noteComposerDateHint.textContent = `日期：${todayKey()}`;
@@ -1460,13 +1471,17 @@ async function upsertNoteFromComposer(e) {
       };
     }
   } else {
+    const newNoteId = `n_${Date.now().toString(36)}`;
     nextNotes.push({
-      id: `n_${Date.now().toString(36)}`,
+      id: newNoteId,
       author: state.noteComposerAuthor,
       date: todayKey(),
       color: state.noteComposerColor,
       text,
     });
+    // 本機剛寫完的註解標記為已讀，避免自己通知自己
+    markNotesSeen(state.deviceOwner, [newNoteId]);
+    markNotesSeen(state.currentUser, [newNoteId]);
     state.notesExpanded = true;
   }
 
@@ -2669,7 +2684,7 @@ function buildAiSystemInstruction(allByUser) {
   const corpus = buildDiaryCorpusText(allByUser, range);
   const userNames = USERS.map((u) => u.id).join("、");
   const spouseMapping =
-    state.currentUser === "yuen"
+    state.deviceOwner === "yuen"
       ? "當前操作與提問的使用者是 yuen：提問中的「我 / 自己」一律指 yuen；「我老婆 / 太太 / 妻子 / 另一半」指 yayun。"
       : "當前操作與提問的使用者是 yayun：提問中的「我 / 自己」一律指 yayun；「我老公 / 先生 / 丈夫 / 另一半」指 yuen。";
 
@@ -3015,8 +3030,11 @@ function applyDecodedPairingData(data) {
   saveLocalConfig();
 
   if (data.u && USERS.some((u) => u.id === data.u)) {
+    state.deviceOwner = data.u;
     state.currentUser = data.u;
+    localStorage.setItem(STORAGE_KEYS.deviceOwner, state.deviceOwner);
     localStorage.setItem(STORAGE_KEYS.user, state.currentUser);
+    updateDeviceOwnerUI();
     updateUserUI();
   }
 
@@ -3138,6 +3156,7 @@ function tryApplyPairingFromUrl() {
 }
 
 function openSettingsModal() {
+  updateDeviceOwnerUI();
   els.modeRadios.forEach((r) => {
     r.checked = r.value === state.config.mode;
   });
@@ -3188,7 +3207,7 @@ function bindEvents() {
   });
   els.dismissNewNotesBtn.addEventListener("click", () => {
     const unreadIds = getUnreadPartnerNotes().map((x) => x.note.id);
-    markNotesSeen(state.currentUser, unreadIds);
+    markNotesSeen(state.deviceOwner, unreadIds);
     renderNewNotesBanner();
   });
   els.otdJumpBtn.addEventListener("click", () => {
@@ -3467,6 +3486,17 @@ function bindEvents() {
   // 設定彈窗
   els.settingsBtn.addEventListener("click", openSettingsModal);
   els.closeSettingsBtn.addEventListener("click", closeSettingsModal);
+  els.ownerPills.forEach((pill) => {
+    pill.addEventListener("click", () => {
+      const nextOwner = pill.dataset.owner;
+      if (!USERS.some((u) => u.id === nextOwner)) return;
+      state.deviceOwner = nextOwner;
+      localStorage.setItem(STORAGE_KEYS.deviceOwner, state.deviceOwner);
+      updateDeviceOwnerUI();
+      renderNewNotesBanner();
+      showToast(`已設定此裝置主人為 ${state.deviceOwner}`);
+    });
+  });
   els.settingsModal.addEventListener("click", (e) => {
     if (e.target === els.settingsModal) closeSettingsModal();
   });
@@ -3818,6 +3848,14 @@ async function init() {
   if (USERS.some((u) => u.id === savedUser)) {
     state.currentUser = savedUser;
   }
+  const savedOwner = localStorage.getItem(STORAGE_KEYS.deviceOwner);
+  if (USERS.some((u) => u.id === savedOwner)) {
+    state.deviceOwner = savedOwner;
+  } else {
+    state.deviceOwner = state.currentUser;
+    localStorage.setItem(STORAGE_KEYS.deviceOwner, state.deviceOwner);
+  }
+  updateDeviceOwnerUI();
   updateUserUI();
 
   loadLocalConfig();

@@ -361,6 +361,19 @@
 
       <div class="modal-body">
         <div class="form-group">
+          <label class="field-label">這台裝置的主人（我是誰）</label>
+          <div class="user-switcher" id="deviceOwnerSwitcher" role="group" aria-label="這台裝置的主人">
+            <button type="button" class="user-pill owner-pill active" data-owner="yuen">我是 yuen</button>
+            <button type="button" class="user-pill owner-pill" data-owner="yayun">我是 yayun</button>
+          </div>
+          <p class="hint-text">
+            用來決定「新批註提醒」只通知你、寫註解的預設署名、以及 AI 問答中「我」代表的人（偷看對方日記時不會誤觸提醒）。
+          </p>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="form-group">
           <label class="field-label">儲存模式</label>
           <div class="mode-switch">
             <label class="radio-card">
